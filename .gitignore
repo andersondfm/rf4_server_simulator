@@ -1,3 +1,9 @@
+# Toolchain Go local da RF4 Sandbox Edition. Não faz parte do upstream.
+/.toolchain/
+
+# Cópia local do cliente. O repositório não distribui o jogo.
+/client/
+
 # 本地配置和证书
 config.yaml
 config.*.yaml
