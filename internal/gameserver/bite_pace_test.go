@@ -273,6 +273,12 @@ func TestBaitPaceScoreEvidence(t *testing.T) {
 	s, _ := seedPaceTest(t)
 	ctx := t.Context()
 	base := fishRollContext{now: time.Now()}
+	// 快照未就绪时判鱼会异步预热（go loadRf4Share）。本用例前面几个 case
+	// 就处在未就绪状态，预热一旦启动就会在断言前后覆盖手工注入的快照，
+	// 是否踩中取决于 goroutine 调度。先钉住 loading 让预热无法启动，
+	// 未就绪分支的语义（share 未知）保持不变。
+	s.rf4ShareLoading.Store(true)
+	defer s.rf4ShareLoading.Store(false)
 	cases := []struct {
 		name  string
 		loc   string
@@ -300,10 +306,7 @@ func TestBaitPaceScoreEvidence(t *testing.T) {
 		}
 	}
 	// 拟饵的证据票：rf4 占比 10% 应把无证据拟饵抬到 0.9（审查 P2-3）。
-	s.rf4ShareMu.Lock()
-	s.rf4ShareCache = map[string]map[string]float64{"c.roach": {"rule_lure": 10}}
-	s.rf4ShareLoaded = true
-	s.rf4ShareMu.Unlock()
+	setRf4Shares(s, map[string]map[string]float64{"c.roach": {"rule_lure": 10}}, nil)
 	if got := s.baitPaceScore(ctx, base, "level_900_rules", []string{"rule_lure"}, 1); math.Abs(got-0.9) > 1e-9 {
 		t.Fatalf("lure rf4 share evidence ignored: got %g want 0.9", got)
 	}
@@ -314,6 +317,33 @@ func TestBaitPaceScoreEvidence(t *testing.T) {
 	s.invalidateFishEcologyCache()
 	if got := s.baitPaceScore(ctx, base, "level_900_rules", []string{"rule_lure"}, 5); math.Abs(got-1.0) > 1e-9 {
 		t.Fatalf("lure 食性 2.0 应满分，实得 %g", got)
+	}
+}
+
+func TestMountedBaitPaceUsesLegacyTierWhenCurrentIDHasNoEvidence(t *testing.T) {
+	s, db := seedPaceTest(t)
+	rod := baitTestRod(t, s)
+	baitTestMount(t, s, rod, "clas_20045", 1, 250)
+	baitTestMount(t, s, rod, "dough_garlic", 1, 350)
+	st := &FishState{Loc: "level_900_rules", GearGuid: rod, RigType: 12}
+	sess := newProbeSess(s)
+
+	// 先只有配方编号的记录，再加入成品编号的记录；后者应优先。
+	for _, tc := range []struct {
+		baitID string
+		tier   int
+		want   float64
+	}{
+		{"craft_bait_dough_garlic", 3, 1.0},
+		{"dough_garlic", 2, 0.8},
+	} {
+		if _, err := db.SQL.Exec(`INSERT INTO companion_bait_fish(bait_id,fish_key,tier,evidence)
+			VALUES(?, 'c.roach', ?, 10)`, tc.baitID, tc.tier); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.computePaceState(sess, st, true).Score; got != tc.want {
+			t.Errorf("挂大蒜面团，加入 %s 的记录后对口分 = %g，期望 %g", tc.baitID, got, tc.want)
+		}
 	}
 }
 
@@ -754,5 +784,74 @@ func TestPaceLureFireRefreshAllowsLaterRearm(t *testing.T) {
 	}
 	if wait < 1.4 || wait > 6.2 {
 		t.Fatalf("动作改善后应重排进 1.5~6s 短窗：got %.2fs", wait)
+	}
+}
+
+// 吸引成分（lureType 17）不参与主导拟饵与判鱼 runtime：海图多钩钓组里
+// color_bead 的 DiveDepth 0.78 比铁板 0.76 更深，修复前会抢成 LureType=bead，
+// 动作权重表查不到而全部回退中性。
+func TestLureCoreForBaitsSkipsAttraction(t *testing.T) {
+	s, db := seedPaceTest(t)
+	for _, q := range []string{
+		`INSERT INTO item_def(numeric_id,item_id,category,attrs_json) VALUES(999911,'pace_pilker',17,'{"mbemakijdeh":6}')`,
+		`INSERT INTO item_def(numeric_id,item_id,category,attrs_json) VALUES(999912,'pace_bead',17,'{"mbemakijdeh":17}')`,
+		`INSERT INTO item_catalog(item_id,name_zh) VALUES('pace_pilker','铁板'),('pace_bead','彩珠')`,
+	} {
+		if _, err := db.SQL.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := t.Context()
+	dive, typ := s.lureCoreForBaits(ctx, []string{"pace_bead", "pace_pilker"})
+	if typ != "pilker" || math.Abs(dive-0.76) > 1e-9 {
+		t.Fatalf("主导拟饵应跳过吸引成分取铁板：got (%g,%q)", dive, typ)
+	}
+	if got := s.lureTypeForBaits(ctx, []string{"pace_bead"}); got != "" {
+		t.Fatalf("只有吸引成分时不应有主导拟饵：got %q", got)
+	}
+	// 判鱼 runtime 与 pace 同源：彩珠不得抢主导拟饵。
+	c := fishRollContext{baits: []string{"pace_bead", "pace_pilker"}, rigType: 50}
+	s.prepareFishRollRuntime(ctx, &c, "rules-test")
+	if !c.runtime.lureKnown || c.runtime.lure.Type != "pilker" {
+		t.Fatalf("判鱼 runtime 主导拟饵应为 pilker：got %+v", c.runtime.lure)
+	}
+}
+
+// 多钩位各自带（饵分, 类型）：等待窗/整杆档位取最好一组；fire 时直接用
+// 当前钩位的饵实时算开口率，命中即上鱼、其它钩位跳过；吸引成分不算饵。
+func TestPaceLureGroupsUseBestHook(t *testing.T) {
+	s, db := seedPaceTest(t)
+	for _, q := range []string{
+		`INSERT INTO item_def(numeric_id,item_id,category,attrs_json) VALUES(999911,'pace_pilker',17,'{"mbemakijdeh":6}')`,
+		`INSERT INTO item_def(numeric_id,item_id,category,attrs_json) VALUES(999912,'pace_bead',17,'{"mbemakijdeh":17}')`,
+		`INSERT INTO item_catalog(item_id,name_zh) VALUES('pace_pilker','铁板'),('pace_bead','彩珠')`,
+	} {
+		if _, err := db.SQL.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := &FishState{RigType: 50, PaceKnown: true,
+		PaceScore: 1.0, LureType: "bead", LureAction: "vertical_dive",
+		PaceLureGroups: []paceLureGroup{
+			{hook: "bead-hook", score: 1.0, lureType: "bead"},
+			{hook: "pilker-hook", score: 1.0, lureType: "pilker"},
+		}}
+	if got := s.rodPaceProb(st); got != 1.0 {
+		t.Fatalf("铁板 vertical_dive 应为好档开口率 1.0：got %g", got)
+	}
+	st.LureAction = "little_jerk"
+	if got := s.rodPaceProb(st); got != 0.5 {
+		t.Fatalf("铁板 little_jerk 应为中档 0.5：got %g", got)
+	}
+	// fire 路径：测试名册对铁板无证据（0.30），把好档阈值压到 0 以固定命中。
+	setWeatherTestTunable(t, s, "pace_score_good", "0")
+	setWeatherTestTunable(t, s, "pace_lure_prob_good", "1")
+	c := fishRollContext{paceOn: true, loc: "level_900_rules", rigType: 50,
+		lureAction: "marine_jig", cache: newFishingRollCache()}
+	if !s.paceHookBiteHits(t.Context(), c, []string{"pace_pilker", "pace_bead"}) {
+		t.Fatal("铁板跳底应命中开口率")
+	}
+	if s.paceHookBiteHits(t.Context(), c, []string{"pace_bead"}) {
+		t.Fatal("只有吸引成分的钩位不应上鱼")
 	}
 }

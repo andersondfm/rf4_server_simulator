@@ -1,54 +1,89 @@
 // 鱼饵偏好：每种鱼吃什么、不吃什么，可以按时间轮换。
-import { h, api, toast, errText, pageHead, callout, badge, btn, empty, loading, searchBox, debounce, drawer, dialog, confirmDialog, segmented, toggleEl, icon } from '../core.js';
+import { h, api, toast, errText, pageHead, work, ib, h2s, h3s, hint, note, kv, bullets, brief, pill, callout, btn, empty, loading, searchBox, debounce, sidePage, confirmDialog, segmented, toggleEl, icon } from '../core.js';
 
 const DIET = [['lure', '拟饵'], ['worm', '蠕虫'], ['fish', '饵鱼'], ['boilie', '煮饵'], ['plant', '植物'], ['crustacean', '甲壳类']];
 const WILDCARD = [['各类饵', '所有饵料'], ['拟饵', '所有拟饵'], ['活饵类', '所有活饵'], ['饵鱼类', '所有饵鱼']];
 let Q = '', LOC = '', FILTER = 'all';
+const PAGE = 30;
+let SHOWN = PAGE;
 
 const put = (path, body) => api(path, { method: 'PUT', body: JSON.stringify(body) });
 
+// 一句话概括这条鱼现在的规则（演示页的「现在 吃 …」那一行）
+function nowLine(r) {
+  if (!r.has_rule) return '没有设置，按实际钓获数据判断';
+  const bits = [];
+  if ((r.allow || []).length) bits.push('吃 ' + r.allow.slice(0, 2).join('、') + (r.allow.length > 2 ? ` 等 ${r.allow.length} 种` : ''));
+  if ((r.bottom_only || []).length) bits.push('底钓另吃 ' + r.bottom_only.slice(0, 2).join('、'));
+  if ((r.deny || []).length) bits.push('不吃 ' + r.deny.slice(0, 2).join('、'));
+  if (r.rotation && r.rotation.enabled) bits.push('轮换 ' + r.rotation.total + ' 组');
+  if (r.condition && r.condition !== '无') bits.push(r.condition);
+  if (r.source === 'override' && r.enabled === false) bits.push('已停用');
+  const line = bits.slice(0, 3).join('；');
+  return line ? (line.length > 64 ? line.slice(0, 62) + '…' : line) : '已启用，但没有填具体的饵';
+}
+
 export default async function bait() {
   const areas = await api('/api/fish/areas').catch(() => []);
-  const tbody = h('tbody');
-  const count = h('span', { class: 'muted small' });
+  const listWrap = h('div', { class: 'fishlist' });
+  const count = h('span', { class: 'hint', style: { margin: '0 0 0 6px' } });
   const banner = h('div');
   let rows = [];
   async function load() {
-    tbody.replaceChildren(h('tr', {}, h('td', { colspan: 5 }, loading(5))));
+    listWrap.replaceChildren(h('div', { style: { padding: '18px' } }, loading(4)));
     try {
       const d = await api('/api/bait/prefs?limit=2000&q=' + encodeURIComponent(Q) + '&loc=' + encodeURIComponent(LOC));
       rows = d.rows || [];
-      banner.replaceChildren(d.rules_enabled === true ? '' : h('div', { style: { marginBottom: '16px' } }, callout('warn', h('span', {}, '「鱼会挑饵」规则现在是关闭的，这里的设置暂时不影响钓鱼。', h('a', { href: '#rules', text: ' 去打开 →' })))));
+      banner.replaceChildren(d.rules_enabled === false ? h('div', { class: 'note' }, '鱼会挑饵：关闭。', h('a', { href: '#rules/switches', text: '打开玩法开关' })) : '');
       draw();
-    } catch (e) { tbody.replaceChildren(h('tr', {}, h('td', { colspan: 5 }, empty('读取失败', errText(e))))); }
+    } catch (e) { listWrap.replaceChildren(empty('读取失败', errText(e))); }
   }
   function draw() {
-    const list = rows.filter((r) => FILTER === 'all' || (FILTER === 'rule' && r.has_rule) || (FILTER === 'none' && !r.has_rule) || (FILTER === 'edited' && r.source === 'override'));
-    count.textContent = `${list.length} 种鱼`;
-    tbody.replaceChildren(...(list.length ? list.map((r) => h('tr', { style: { cursor: 'pointer' }, onclick: () => editFish(r, load) },
-      h('td', {}, h('b', { text: r.name_zh }), h('span', { class: 'sub', text: (r.locs || []).slice(0, 3).join('、') + ((r.locs || []).length > 3 ? ' 等' : '') })),
-      h('td', { style: { whiteSpace: 'normal', maxWidth: '460px' } }, r.has_rule
-        ? h('div', { class: 'small' }, chipsInline(r.allow), (r.deny || []).length ? h('div', { class: 'muted', text: '不吃：' + r.deny.join('、') }) : null)
-        : h('span', { class: 'muted small', text: '没有设置，按实际钓获数据判断' })),
-      h('td', {}, r.diet ? (r.lure_ok ? badge('会', 'ok') : badge('不会')) : h('span', { class: 'muted', text: '—' })),
-      h('td', {}, layerBar(r.layer, 120)),
-      h('td', {}, r.source === 'override' ? (r.enabled ? badge('改过', 'warn') : badge('改过·已停用')) : h('span', { class: 'muted small', text: '默认' }),
-        r.rotation && r.rotation.enabled ? badge('轮换中', 'accent') : null))) : [h('tr', {}, h('td', { colspan: 5 }, empty('没有符合条件的鱼')))]));
+    const list = rows.filter((r) => FILTER === 'all' || (FILTER === 'tier3' && r.tier3 > 0) || (FILTER === 'rule' && r.has_rule) || (FILTER === 'none' && !r.has_rule) || (FILTER === 'edited' && r.source === 'override'));
+    const page = list.slice(0, SHOWN);
+    count.textContent = list.length > page.length ? `${list.length} 种鱼 · 先显示 ${page.length}` : `${list.length} 种鱼`;
+    const more = list.length > page.length
+      ? h('div', { style: { display: 'flex', justifyContent: 'center', padding: '14px 0 4px' } },
+        btn(`再显示 ${Math.min(PAGE, list.length - page.length)} 种（还有 ${list.length - page.length} 种）`, () => { SHOWN += PAGE; draw(); }, 'ghost'))
+      : null;
+    listWrap.replaceChildren(...(page.length ? page.map((r) => {
+      const locs = (r.locs || []).slice(0, 2).join(' · ');
+      return h('section', { class: 'fishcard' },
+        h('div', { class: 'fishcard-head' },
+          h('span', { class: 'fi' }, h('b', { class: 'fname', text: r.name_zh }), locs ? h('span', { class: 'fkey', text: locs }) : null),
+          h('span', { class: 'now' }, h('em', { text: '现在' }), h('span', { text: nowLine(r) })),
+          h('button', { type: 'button', class: 'edit', text: '展开修改', onclick: () => editFish(r, load) })));
+    }) : [empty('没有符合条件的鱼', '换个筛选，或者把搜索词清空。')]), more);
   }
   load();
-  const locSel = h('select', { class: 'select', style: { width: '180px' }, onchange: (e) => { LOC = e.target.value; load(); } },
+  const locSel = h('select', { class: 'select', style: { width: '112px', flex: '0 0 auto' }, onchange: (e) => { LOC = e.target.value; SHOWN = PAGE; load(); } },
     h('option', { value: '', text: '所有水域' }), (Array.isArray(areas) ? areas : []).map((a) => h('option', { value: a.loc, text: a.loc, selected: a.loc === LOC })));
-  return h('div', { class: 'page' },
-    pageHead('鱼饵偏好', '每种鱼爱吃什么、不吃什么。点一种鱼查看和修改。需要在「玩法规则」里打开「鱼会挑饵」才生效。'),
+  const aside = [
+    ib('三份清单分别管什么', '比「整条鱼一句话」更细的一层', bullets([
+      '爱吃这些：正常咬钩的饵。',
+      '只有底钓才吃：浮钓和路亚抛它不咬。',
+      '不吃这些：明确排除，其他条件满足也不咬。',
+      '分几组轮着用：把饵分成几组按时换，适合限制「一个点只能用一种饵」。',
+      '前置条件：写一句人能看懂的话，比如「夜间」「水温 12℃ 以上」。',
+      '不勾「启用」等于这套规则作废，按默认走。',
+    ])),
+    ib('改的是哪一层', '不是改鱼本身，是改后台的吃饵规则', bullets([
+      '只影响这种鱼咬不咬、咬哪个饵，不改鱼种、权重、出鱼档位。',
+      '保存写进本服规则，不改客户端文件，重启也不丢。',
+      '「恢复默认」只丢掉这条鱼的覆盖，回到出厂规则。',
+    ])),
+    ib('生效方式', null, hint('保存后约 30 秒热加载，不用重启服务，也不用玩家重登。')),
+  ];
+  const filterSel = h('select', { class: 'select', style: { width: '104px', flex: '0 0 auto' }, onchange: (e) => { FILTER = e.target.value; SHOWN = PAGE; draw(); } },
+    [['all', '全部鱼种'], ['tier3', '有 Tier 3 饵'], ['rule', '已设置'], ['none', '没设置'], ['edited', '我改过的']].map(([v, l]) => h('option', { value: v, text: l, selected: v === FILTER })));
+  const body = [
     banner,
-    h('div', { class: 'card card-pad' },
-      h('div', { class: 'row', style: { marginBottom: '14px' } },
-        h('div', { class: 'grow', style: { maxWidth: '320px' } }, searchBox('搜索鱼名，如 狗鱼', debounce((v) => { Q = v; load(); }, 300), Q)),
-        locSel,
-        segmented([['all', '全部'], ['rule', '已设置'], ['none', '没设置'], ['edited', '我改过的']], FILTER, (v) => { FILTER = v; draw(); }),
-        h('span', { class: 'spacer' }), count),
-      h('div', { class: 'table-wrap', style: { maxHeight: 'calc(100vh - 260px)' } }, h('table', { class: 'table' },
-        h('thead', {}, h('tr', {}, h('th', { text: '鱼' }), h('th', { text: '爱吃' }), h('th', { text: '咬拟饵' }), h('th', { text: '活动水层' }), h('th', { text: '状态' }))), tbody))));
+    h('div', { class: 'row baitfilters', style: { gap: '8px', margin: '0 0 14px', flexWrap: 'nowrap' } },
+      h('div', { style: { flex: '1 1 100%', minWidth: '0' } }, searchBox('搜索鱼名或鱼种 ID', debounce((v) => { Q = v; SHOWN = PAGE; load(); }, 300), Q)),
+      locSel, filterSel, h('span', { class: 'spacer' }), count),
+    listWrap,
+  ];
+  return [pageHead('鱼饵偏好', '每种鱼爱吃什么、不吃什么。点「展开修改」逐条改，保存后约 30 秒生效。'), work(body, aside)];
 }
 
 function chipsInline(list) {
@@ -74,12 +109,12 @@ function editFish(r, reload) {
   const snapshot = () => JSON.stringify(st);
   const initial = snapshot();
   const body = h('div');
-  const chipList = (arr) => h('div', { class: 'row', style: { gap: '6px' } }, arr.length ? arr.map((v, i) => h('span', { class: 'badge', style: { paddingRight: '4px' } }, v,
-    h('button', { type: 'button', 'aria-label': '移除 ' + v, style: { border: 0, background: 'none', color: 'var(--muted)', cursor: 'pointer', padding: '0 2px', display: 'grid' }, onclick: () => { arr.splice(i, 1); draw(); } }, icon('x', 12))))
+  const chipList = (arr) => h('div', { class: 'chips' }, arr.length ? arr.map((v, i) => h('span', { class: 'chip' }, h('span', { text: v }),
+    h('button', { type: 'button', 'aria-label': '移除 ' + v, onclick: () => { arr.splice(i, 1); draw(); } }, icon('x', 11))))
     : h('span', { class: 'muted small', text: '（空）' }));
   const bucket = (title, help, arr) => h('div', { style: { padding: '12px 0', borderTop: '1px solid var(--line)' } },
     h('div', { class: 'row', style: { justifyContent: 'space-between', marginBottom: '6px' } }, h('div', {}, h('b', { text: title }), help ? h('div', { class: 'muted small', text: help }) : null),
-      btn('添加', () => pickBait(title, (name) => { if (!arr.includes(name)) arr.push(name); draw(); }), 'sm', { icon: 'plus' })),
+      btn('添加', () => pickBait(title, (name) => { if (!arr.includes(name)) arr.push(name); draw(); }), 'ghost sm', { icon: 'plus' })),
     chipList(arr));
   function draw() {
     const rot = r.rotation || {};
@@ -93,7 +128,7 @@ function editFish(r, reload) {
       rot.enabled ? callout('info', `正在轮换：第 ${rot.active + 1}/${rot.total} 组（${(rot.active_baits || []).join('、')}）`) : null,
       ...st.groups.map((g, i) => h('div', { style: { padding: '10px 0', borderTop: '1px solid var(--line)' } },
         h('div', { class: 'row', style: { justifyContent: 'space-between', marginBottom: '6px' } }, h('b', { class: 'small', text: '第 ' + (i + 1) + ' 组' }),
-          h('div', { class: 'row' }, btn('添加', () => pickBait('第 ' + (i + 1) + ' 组', (name) => { if (!g.includes(name)) g.push(name); draw(); }), 'sm', { icon: 'plus' }),
+          h('div', { class: 'row' }, btn('添加', () => pickBait('第 ' + (i + 1) + ' 组', (name) => { if (!g.includes(name)) g.push(name); draw(); }), 'ghost sm', { icon: 'plus' }),
             btn('', () => { st.groups.splice(i, 1); draw(); }, 'ghost icon sm', { icon: 'trash', 'aria-label': '删除这一组' }))),
         chipList(g))),
       h('div', { class: 'row', style: { padding: '8px 0' } }, btn('新增一组', () => { if (st.groups.length >= 20) return toast('最多 20 组', 'bad'); st.groups.push([]); draw(); }, 'ghost sm', { icon: 'plus' })),
@@ -103,7 +138,8 @@ function editFish(r, reload) {
         h('div', { class: 'field' }, h('span', { class: 'label', text: '轮换方式' }), segmented([['soft', '宽松'], ['strict', '严格']], st.mode, (v) => { st.mode = v; }),
           h('div', { class: 'help', text: '宽松：其他组的饵也能钓到，只是少。严格：只认当前这组。' }))),
       h('h3', { style: { fontSize: '14px', margin: '22px 0 8px' }, text: '其他' }),
-      h('div', { class: 'field' }, h('label', { text: '前置条件（可选）' }), h('input', { class: 'input', value: st.cond, placeholder: '例如 海图 120 号区域', oninput: (e) => { st.cond = e.target.value.trim(); } })),
+      h('div', { class: 'field' }, h('label', { text: '前置条件（可选）' }), h('input', { class: 'input', value: st.cond, placeholder: '例如 80区', oninput: (e) => { st.cond = e.target.value.trim(); } }),
+        h('div', { class: 'help', text: '挪威海填「80区」表示纸图上的 80 米钓点。按声呐网格限制时填「声呐80区」。' })),
       h('div', { style: { marginTop: '12px' } }, toggleEl({ checked: st.enabled, label: '使用我的设置（关闭则用默认规则）', onChange: (v) => { st.enabled = v; } })),
       habits(r)].filter(Boolean));
   }
@@ -117,19 +153,20 @@ function editFish(r, reload) {
     } catch (e) { toast(errText(e), 'bad'); }
   };
   let saved = false;
-  const d = drawer({
-    title: r.name_zh, sub: r.fish_key, body,
+  const d = sidePage({
+    title: r.name_zh, sub: r.fish_key, body, effect:'保存后最多 30 秒生效，无需重启游戏客户端。',
     foot: [r.source === 'override' ? btn('恢复默认', async () => {
       if (!(await confirmDialog({ title: `把「${r.name_zh}」恢复默认？`, desc: '删除你的设置，回到内置规则。', confirm: '恢复默认' }))) return;
-      try { await api('/api/bait/rules/reset', { method: 'POST', body: JSON.stringify({ fish_zh: r.name_zh }) }); toast('已恢复默认'); saved = true; d.close(); reload(); } catch (e) { toast(errText(e), 'bad'); }
+      try { await api('/api/bait/rules/reset', { method: 'POST', body: JSON.stringify({ fish_zh: r.name_zh }) }); toast('已恢复默认，最多 30 秒生效'); saved = true; d.close(); reload(); } catch (e) { toast(errText(e), 'bad'); }
     }, 'ghost') : null, h('span', { class: 'spacer' }), btn('保存', save, 'primary')],
-    onClose: () => { if (!saved && snapshot() !== initial) toast('修改没有保存', 'bad'); },
+    beforeClose: () => saved || snapshot() === initial || window.confirm('放弃未保存的鱼饵修改？'),
+    isDirty: () => !saved && snapshot() !== initial,
   });
 }
 
 // 只读：这条鱼的习性数据，帮助判断该怎么设置
 function habits(r) {
-  if (!r.diet && !r.layer) return null;
+  if (!r.diet && !r.layer && !r.official?.length && !r.baits?.length && !r.bite_verdict) return null;
   const bars = DIET.map(([k, label]) => {
     const v = (r.diet && r.diet[k]) || 0, gate = k === 'lure' ? 0.3 : 0.25, likes = v >= gate;
     return h('div', { class: 'row', style: { flexWrap: 'nowrap', fontSize: '12.5px' } },
@@ -142,14 +179,16 @@ function habits(r) {
     h('div', { class: 'stack', style: { paddingTop: '12px' } },
       h('div', {}, h('div', { class: 'small text-2', style: { marginBottom: '6px' }, text: r.lure_ok ? '会咬拟饵。' : '不咬拟饵。' }), h('div', { class: 'stack', style: { gap: '5px' } }, bars)),
       h('div', {}, h('div', { class: 'small text-2', style: { marginBottom: '6px' }, text: '活动水层（左边水面，右边水底，白线是最爱的深度）' }), layerBar(r.layer, 320)),
-      (r.baits || []).length ? h('div', { class: 'small muted', text: '实际钓获最多的饵：' + r.baits.slice(0, 8).map((b) => b.bait_id).join('、') }) : null,
+      r.bite_verdict ? h('p', { text: `${r.bite_verdict} · 首选 ${r.bite_ready ?? '—'} · 保底 ${r.bite_fallback ?? '—'} · 不吃 ${r.bite_blocked ?? '—'}` }) : null,
+      r.official?.length ? h('p', { text: '官服占比：' + r.official.map(b => `${b.bait_id} ${b.pct}%`).join('、') }) : null,
+      r.baits?.length ? h('p', { text: '逐饵证据：' + r.baits.map(b => `${b.bait_id}（T${b.tier} / ${b.evidence}）`).join('、') }) : null,
       r.qual_g ? h('div', { class: 'small muted', text: `达标约 ${r.qual_g} g${r.trophy_g ? `，奖杯约 ${r.trophy_g} g` : ''}。` }) : null));
 }
 
 // 选饵：先选类别，再搜具体的饵
 let CATS = null;
 function pickBait(target, onPick) {
-  let cat = 27, sub = 0, q = '';
+  let cat = 0, sub = 0, q = '', generation = 0;
   const results = h('div', { class: 'card', style: { maxHeight: '380px', overflow: 'auto' } });
   const subSel = h('select', { class: 'select', style: { width: '220px' }, onchange: (e) => { sub = Number(e.target.value); load(); } });
   const input = h('input', { class: 'input', placeholder: '搜索饵料名称', oninput: debounce((e) => { q = input.value; load(); }, 250) });
@@ -159,19 +198,21 @@ function pickBait(target, onPick) {
     subSel.disabled = cat <= 0;
   };
   async function load() {
+    const id = ++generation;
     if (cat === -1) {
-      results.replaceChildren(h('div', { class: 'list' }, WILDCARD.map(([name, desc]) => h('div', { class: 'list-item clickable', onclick: () => { close(); onPick(name); } }, h('div', { class: 'grow' }, h('div', { class: 'title', text: name }), h('div', { class: 'sub', text: desc }))))));
+      results.replaceChildren(h('div', { class: 'list' }, WILDCARD.map(([name, desc]) => h('button', { type: 'button', class: 'list-item clickable', onclick: () => { close(); onPick(name); } }, h('span', { class: 'grow' }, h('b', { text: name }), h('small', { class: 'sub', text: desc }))))));
       return;
     }
     results.replaceChildren(h('div', { style: { padding: '12px' } }, loading(3)));
     try {
       const d = await api(`/api/bait/items?limit=200&cat=${cat}&sub=${sub}&q=${encodeURIComponent(q)}`);
+      if (id !== generation) return;
       const rows = d.rows || [];
-      results.replaceChildren(rows.length ? h('div', { class: 'list' }, rows.map((x) => h('div', { class: 'list-item clickable', onclick: () => { close(); onPick(x.name_zh || x.item_id); } },
-        h('div', { class: 'grow' }, h('div', { class: 'title', text: x.name_zh || x.item_id }), h('div', { class: 'sub mono', text: x.item_id })), h('span', { class: 'muted small', text: x.sub_label || '' })))) : empty('没有找到'));
-    } catch (e) { results.replaceChildren(empty('读取失败', errText(e))); }
+      results.replaceChildren(rows.length ? h('div', { class: 'list' }, rows.map((x) => h('button', { type: 'button', class: 'list-item clickable', onclick: () => { close(); onPick(x.name_zh || x.item_id); } },
+        h('span', { class: 'grow' }, h('b', { text: x.name_zh || x.item_id }), h('small', { class: 'sub mono', text: x.item_id })), h('span', { class: 'muted small', text: x.sub_label || '' })))) : empty('没有找到'));
+    } catch (e) { if (id === generation) results.replaceChildren(empty('读取失败', errText(e))); }
   }
-  const seg = segmented([['27', '饵料'], ['17', '拟饵'], ['-1', '一整类']], '27', (v) => { cat = Number(v); sub = 0; input.hidden = cat === -1; subSel.hidden = cat === -1; fillSub(); load(); });
-  const { close } = dialog({ title: `添加到「${target}」`, size: 'lg', body: h('div', { class: 'stack' }, h('div', { class: 'row' }, seg, subSel), input, results) });
+  const seg = segmented([['0', '全部'], ['27', '饵料'], ['17', '拟饵'], ['-1', '一整类']], '0', (v) => { cat = Number(v); sub = 0; input.hidden = cat === -1; subSel.hidden = cat === -1; fillSub(); load(); });
+  const { close } = sidePage({ title: `添加到「${target}」`, nested: true, body: h('div', { class: 'stack' }, h('div', { class: 'row' }, seg, subSel), input, results) });
   (CATS ? Promise.resolve() : api('/api/bait/categories').then((d) => { CATS = d.categories || []; }).catch(() => { CATS = []; })).then(() => { fillSub(); load(); });
 }

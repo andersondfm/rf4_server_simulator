@@ -69,6 +69,14 @@ func hItemCount(ctx *Ctx) ([]byte, bool) {
 	container, _ := ctx.ArgInt(0)
 	var used, cap, capMember int64
 	cctx := ctx.Sess.pushCtx()
+	// 奖赏物品先落房屋：展示位列表只读房屋容器（4/1/4/4/5 的 10），
+	// 留在背包的奖赏不会出现在「选择物件」里。幂等，只搬一次。
+	if moved, merr := srv.ensureAwardsInHouse(cctx, ctx.Sess.Userid); merr != nil {
+		ctx.Log.Warn("奖赏移入房屋失败", "err", merr)
+	} else if moved > 0 {
+		ctx.Log.Info("奖赏已移入房屋", "uid", ctx.Sess.Userid, "moved", moved)
+	}
+	ctx.afterResponse = append(ctx.afterResponse, ctx.Sess.syncAwardGroupOnce)
 	switch container {
 	case containerBackpack:
 		// 背包列表兜底补发：3/1 的巡检只推 4/22，客户端没消费推送时玩家会以为
@@ -87,6 +95,19 @@ func hItemCount(ctx *Ctx) ([]byte, bool) {
 		// 存放交互在 UI 层就被拦下。
 		used, _ = srv.DB.CountItemsByContainers(cctx, ctx.Sess.Userid, []string{"house"})
 		cap = houseContainerCapacity
+	case containerRewards:
+		// 奖赏分组（客户端容器枚举 14）。房屋奖赏展示位按 E 后，客户端用
+		// 4/1/4/4/4/5 拉这个容器；缺这一组时列表恒为空，表现为
+		// 「未找到一件合适的物件」，尽管 3/16 面板能显示已拥有的奖赏。
+		// 收藏数量即容量：奖赏不是可扩容仓库，不能靠存放增加。
+		rows, rerr := srv.playerRewardItems(cctx, ctx.Sess.Userid)
+		if rerr != nil {
+			ctx.Log.Error("4/1 奖赏容器查询失败", "err", rerr)
+		} else {
+			used = int64(len(rows))
+			cap = used
+			ctx.Log.Info("4/1 奖赏容器", "uid", ctx.Sess.Userid, "used", used)
+		}
 	default:
 		if names := nativeInventoryContainers(container); names != nil {
 			used, _ = srv.DB.CountItemsByContainers(cctx, ctx.Sess.Userid, names)
@@ -114,6 +135,12 @@ func hItemGUIDs(ctx *Ctx) ([]byte, bool) {
 	}
 	container, _ := ctx.ArgInt(0)
 	cctx := ctx.Sess.pushCtx()
+	if moved, merr := srv.ensureAwardsInHouse(cctx, ctx.Sess.Userid); merr != nil {
+		ctx.Log.Warn("奖赏移入房屋失败", "err", merr)
+	} else if moved > 0 {
+		ctx.Log.Info("奖赏已移入房屋", "uid", ctx.Sess.Userid, "moved", moved)
+	}
+	ctx.afterResponse = append(ctx.afterResponse, ctx.Sess.syncAwardGroupOnce)
 	var guids []string
 	switch container {
 	case containerBackpack:
@@ -126,6 +153,17 @@ func hItemGUIDs(ctx *Ctx) ([]byte, bool) {
 			for _, e := range list {
 				guids = append(guids, e.EchoGUID)
 			}
+		}
+	case containerRewards:
+		// 奖赏容器：GUID 来源与 3/16 面板一致（house/backpack/keepnet）。
+		rows, rerr := srv.playerRewardItems(cctx, ctx.Sess.Userid)
+		if rerr != nil {
+			ctx.Log.Error("4/4 奖赏容器查询失败", "err", rerr)
+		} else {
+			for _, it := range rows {
+				guids = append(guids, it.GUID)
+			}
+			ctx.Log.Info("4/4 奖赏容器", "uid", ctx.Sess.Userid, "count", len(guids))
 		}
 	default:
 		if names := nativeInventoryContainers(container); names != nil {
@@ -176,15 +214,47 @@ func hItemDetails(ctx *Ctx) ([]byte, bool) {
 			}
 			out.Items = append(out.Items, srv.keepnetItemTree(cctx, e, srv.currentLevel(ctx.Sess.Userid)))
 		}
+	} else if container == containerRewards {
+		// 奖赏容器的物品树必须把 f4 投影成 14（奖赏分组），不能沿用
+		// house=10/backpack=0；否则客户端物品管理器不会把它挂进奖赏组，
+		// 展示位列表仍然看不到。
+		rows, rerr := srv.playerRewardItems(cctx, ctx.Sess.Userid)
+		if rerr != nil {
+			ctx.Log.Error("4/5 奖赏容器查询失败", "err", rerr)
+		}
+		byGUID := make(map[string]*store.Item, len(rows))
+		for _, it := range rows {
+			byGUID[it.GUID] = it
+		}
+		for _, g := range guids {
+			it := byGUID[g]
+			if it == nil {
+				continue
+			}
+			tree, terr := srv.awardItemTree(cctx, it)
+			if terr != nil {
+				continue
+			}
+			out.Items = append(out.Items, tree)
+		}
+		ctx.Log.Info("4/5 奖赏容器", "uid", ctx.Sess.Userid, "requested", len(guids), "matched", len(out.Items))
 	} else if containers := nativeInventoryContainers(container); containers != nil {
 		for _, g := range guids {
 			row, err := srv.DB.GetItemByGUID(cctx, g)
 			if err != nil || row == nil || row.UID != ctx.Sess.Userid || !inventoryContainerMatches(row.Container, containers) {
 				continue
 			}
-			tree, err := srv.ItemToTree(cctx, row)
-			if err != nil {
+			tree, terr := srv.ItemToTree(cctx, row)
+			if terr != nil {
 				continue
+			}
+			// 奖赏物品无论从哪个容器取，都必须以 f4=14 下发：客户端
+			// 「奖赏」摆放标签按该分组取物，house=10 会被过滤掉。
+			if row.WireClass == "enikeammfen" && row.TypeID == 2015 {
+				tree, terr = srv.awardItemTree(cctx, row)
+				if terr != nil {
+					continue
+				}
 			}
 			out.Items = append(out.Items, tree)
 		}
@@ -812,18 +882,10 @@ func hCastPrepare(ctx *Ctx) ([]byte, bool) {
 	}
 	// 新竿/换钓组后的第一杆：先按实际竿行算 rigType 再做路亚族的重置与种子，
 	// 否则旧 st.RigType（0 或换钓组前的残留）会让第一杆丢种子（复审 P2）。
-	newRigType := st.RigType
-	var rodRow *store.Item
-	if row, err := srv.DB.GetItemByGUID(ctx.Sess.pushCtx(), gear); err == nil && row != nil {
-		rodRow = row
-		if row.Durability > 0 {
-			newRigType = srv.rigTypeOfItem(ctx.Sess.pushCtx(), row)
-		}
-	}
 	st.mu.Lock()
+	rodRow, tipRepaired, _ := srv.prepareCastRodLocked(ctx, st, gear)
 	st.GearGuid = gear
 	st.ReelSetting = reelSpeed
-	st.RigType = newRigType
 	// 新一杆无条件清上一杆拟饵状态：换竿/换饵/同竿换钓组后旧 LureDive 不得
 	// 钳制新饵，旧 LureLayer 不得压过 runtime DiveDepth 兜底，旧 LureAction/
 	// LureMotionMask/LureType 也不得漏进非路亚判鱼（评审 P1/P2-1）。
@@ -838,8 +900,9 @@ func hCastPrepare(ctx *Ctx) ([]byte, bool) {
 	st.LureToggleAt = time.Time{}
 	st.LureStateAt = time.Time{}
 	st.LureLayerAt = time.Time{}
+	resetMarineLayerLocked(st)
 	depthCM := st.DepthCM
-	rigType := newRigType
+	rigType := st.RigType
 	st.mu.Unlock()
 	if err := ctx.Sess.prepareBaitForCast(st, gear); err != nil {
 		ctx.Log.Warn("抛竿前补饵失败", "err", err)
@@ -858,9 +921,7 @@ func hCastPrepare(ctx *Ctx) ([]byte, bool) {
 		st.LureType = lureType
 		st.mu.Unlock()
 	}
-	// 收敛钓组数据：补齐 f5、rig 行、组件和尖梢。
-	// 尖梢有更新时推送 4/22 全量竿树，因为客户端抛竿前会校验实例 f8。
-	if srv.ensureRig(ctx.Sess.pushCtx(), ctx.Sess.Userid, gear) {
+	if tipRepaired {
 		ctx.Sess.Push4_22Full()
 	}
 	if rodRow != nil {
@@ -940,28 +1001,19 @@ func hCast(ctx *Ctx) ([]byte, bool) {
 			st.Spot = spot
 		}
 	}
-	castX, castZ, hasCastPos := castLandingPosition(ctx.Tree)
+	castX, castZ, hasCastPos := castLandingPosition(ctx.Tree, st.Loc)
 	st.GearGuid = gear
 	st.CastPosX, st.CastPosZ, st.HasCastPos = castX, castZ, hasCastPos
+	row, _ := srv.DB.GetItemByGUID(ctx.Sess.pushCtx(), gear)
+	broken := row != nil && row.Durability <= 0
+	if broken {
+		st.GearGuid = ""
+	}
 	st.mu.Unlock()
-
-	// 记录钓组类型并读取当前钩上饵；路亚使用独立的咬钩节奏。
-	rigType := int64(0)
-	if row, err := srv.DB.GetItemByGUID(ctx.Sess.pushCtx(), gear); err == nil && row != nil {
-		if row.Durability <= 0 {
-			// 断竿不可抛投：耐久归零只能修理，17/7 拒取后客户端仍可能直发 14/2。
-			st.mu.Lock()
-			st.GearGuid = ""
-			st.mu.Unlock()
-			ctx.Log.Info("14/2 被拒：鱼竿已损坏", "rod", shortGUID(gear))
-			ctx.ReplyFailure("System.InvalidOperationException", "鱼竿已损坏，请先修理")
-			return nil, true
-		}
-		rt := srv.rigTypeOfItem(ctx.Sess.pushCtx(), row)
-		rigType = rt
-		st.mu.Lock()
-		st.RigType = rt
-		st.mu.Unlock()
+	if broken {
+		ctx.Log.Info("14/2 被拒：鱼竿已损坏", "rod", shortGUID(gear))
+		ctx.ReplyFailure("System.InvalidOperationException", "鱼竿已损坏，请先修理")
+		return nil, true
 	}
 	// 水域装备限制：竿或已装渔轮被当前地图禁用时不可抛投
 	// （17/7 已拦正常路径，这里兜底已装配好才切图的情况）。
@@ -987,7 +1039,13 @@ func hCast(ctx *Ctx) ([]byte, bool) {
 		ctx.Log.Warn("抛竿前补饵失败", "err", err)
 		return nil, false
 	}
-	srv.ensureRig(ctx.Sess.pushCtx(), ctx.Sess.Userid, gear)
+	st.mu.Lock()
+	row, _, _ = srv.prepareCastRodLocked(ctx, st, gear)
+	rigType := int64(0)
+	if row != nil {
+		rigType = st.RigType
+	}
+	st.mu.Unlock()
 	// 14/1 给出的是满力度上限；14/2 才携带本次实际落点、动作和出手力度。
 	// 这里只做真实请求诊断，不能把本杆力度写回下一杆的上限。
 	requestedM := throwDistance(ctx.Tree)
@@ -1087,7 +1145,7 @@ func findObjU32(root *proto.Value, class string) uint64 {
 
 // castLandingPosition 读取 14/2 olieodeoaof.f6/f7 的实际抛竿落点。
 // 这两列在 wire 上以 U32 承载 F32 位型。
-func castLandingPosition(root *proto.Value) (float64, float64, bool) {
+func castLandingPosition(root *proto.Value, loc string) (float64, float64, bool) {
 	obj := findObj(root, "olieodeoaof")
 	if obj == nil {
 		return 0, 0, false
@@ -1105,6 +1163,15 @@ func castLandingPosition(root *proto.Value) (float64, float64, bool) {
 	z := float64(math.Float32frombits(uint32(u64Of(zf.Num))))
 	if math.IsNaN(x) || math.IsNaN(z) || math.IsInf(x, 0) || math.IsInf(z, 0) {
 		return 0, 0, false
+	}
+	if strings.HasPrefix(loc, "loc12_") || loc == "level_012_north_sea" {
+		pose := obj.Field(10).Val
+		if pose == nil || pose.Class != "deggnlnohoh" || pose.Field(0).Num == nil || pose.Field(2).Num == nil || obj.Field(0).Num == nil {
+			return 0, 0, false
+		}
+		px := float64(math.Float32frombits(uint32(*pose.Field(0).Num)))
+		pz := float64(math.Float32frombits(uint32(*pose.Field(2).Num)))
+		return seaChartLanding(x, z, px, pz, throwDistance(obj))
 	}
 	return x, z, true
 }
@@ -1201,8 +1268,11 @@ func hFishingStep(ctx *Ctx) ([]byte, bool) {
 			previousMask := st.LureMotionMask
 			st.LureMotionMask = anim
 			isLure := rigTypeLureFamily[st.RigType]
+			now := time.Now()
+			if marineRigType(st.RigType) {
+				ctx.Sess.Srv.updateMarineLayerLocked(st, anim, now)
+			}
 			if isLure {
-				now := time.Now()
 				if anim != previousMask || st.LureLayerAt.IsZero() || now.Sub(st.LureLayerAt) >= 1500*time.Millisecond {
 					st.LureLayer = lureLayerFromMotion(anim, st.LureLayer, st.LureDive)
 					st.LureLayerAt = now
@@ -1227,6 +1297,7 @@ func hFishingStep(ctx *Ctx) ([]byte, bool) {
 					ctx.Log.Warn("入水窝料扣减失败", "err", err)
 					st.mu.Lock()
 					st.InWater = false
+					resetMarineLayerLocked(st)
 					st.mu.Unlock()
 					return nil, true
 				}
@@ -1250,6 +1321,7 @@ func hFishingStep(ctx *Ctx) ([]byte, bool) {
 					"mask", fmt.Sprintf("0x%X", anim&lureMotionStatusMask),
 					"action", st.LureAction, "layer", st.LureLayer,
 					"layer_cm", st.effectiveBaitDepthCMLocked(time.Now()),
+					"marine_state", st.MarineState, "marine_layer", st.MarineLayer,
 					"speed", st.ReelSetting, "state_age_ms", stateAgeMS)
 			}
 		}
@@ -1357,11 +1429,17 @@ func hFishingPull(ctx *Ctx) ([]byte, bool) {
 		if ctx.Sess.marineHookConfirm() {
 			bound = ctx.Sess.Push14_15(gear, pending.FishGUID)
 		} else if !ctx.Sess.marineHookItemSync() {
-			ctx.Log.Info("14/9 海钓抬竿只走真服 14/11 路径，跳过 14/15/4/22")
+			ctx.Log.Info("14/9 海钓抬竿走真服 14/11 口径，只补中鱼钩挂载位")
 		}
 		if ctx.Sess.marineHookItemSync() {
 			ctx.Sess.Push4_22Hook(false, gear)
 		}
+		// 海钓 14/9 是实际刺鱼入口，客户端不一定再补发 14/11（见本函数开头）。
+		// 若只走这条路径，多钩倒钓臂（1001/1005/1009）同样需要按鱼实际咬的钩
+		// 补挂竿运行位，否则客户端仍把鱼挂到线末端钩、中鱼钩留在水下。
+		// 这里只发单钩帧（与 14/11 钩帧同形状），不重建竿树，不会触发
+		// “扣饵 4/21 + 竿树同步打断搏鱼 ctor”的秒脱问题。
+		ctx.Sess.pushFightHookMounted(gear, pending)
 		ctx.Log.Info("14/9 海钓抬竿确认", "rod", shortGUID(gear), "fish", shortGUID(pending.FishGUID),
 			"rig_type", rigType, "14/15", bound)
 	} else if reconfirm {
@@ -1457,17 +1535,14 @@ func hFishingHooked(ctx *Ctx) ([]byte, bool) {
 	if pending == nil && !resolved && castActive {
 		srv.scheduleBiteForHooked(ctx.Sess, st)
 	}
-	if pending != nil && marineRigType(rigType) && !wasHooked {
-		// 官方抓包（2026-11-11）海钓 14/11 后有钩 4/22（串钩=嵌套容器、
-		// 单钩=裸钩，挂竿位同四钓法口径）；14/15 仍是"鱼离场"分支，继续默认不推。
-		if ctx.Sess.marineHookConfirm() {
-			ctx.Sess.Push14_15(gear, pending.FishGUID)
-		}
-		ctx.Sess.Push4_22Hook(true, gear)
-	} else {
-		// 挂竿位四钓法通用（官方抓包沉底/浮钓/海钓/路亚中鱼钩 flags 均含 1024）。
-		ctx.Sess.Push4_22Hook(true, gear)
+	if pending != nil && marineRigType(rigType) && !wasHooked && ctx.Sess.marineHookConfirm() {
+		// 14/15 仍是"鱼离场"分支，继续默认不推。
+		ctx.Sess.Push14_15(gear, pending.FishGUID)
 	}
+	// 挂竿位四钓法通用（官方抓包沉底/浮钓/海钓/路亚中鱼钩 flags 均含 1024）。
+	// 多钩钓组必须按本杆实际中鱼的钩补位：线末端钩不一定是鱼咬的那枚
+	// （倒钓臂 1001/1005/1009），否则鱼模型会挂到线末端钩上、中鱼钩留水下。
+	ctx.Sess.pushFightHookMounted(gear, pending)
 	// 中鱼即进搏鱼态：客户端搏鱼 ctor 一次性读取全部挂载态并锁定整场，
 	// 竿/线/轮/前导的运行位必须当刻可达——只等结算再推对秒脱来说已经晚了
 	// （官方搏鱼期每 2s 全树帧同口径）。紧随钩帧发一次全树运行位同步；
@@ -1755,6 +1830,8 @@ func hFishingLoad(ctx *Ctx) ([]byte, bool) {
 	// 磨损按官服帧节奏中途落库并经 Push4_22Trees 下发裸部件子树。
 	// 严禁在这里做全量 4/22 同步——全量会重建鱼实体，打断冲刺与体力阶段。
 	ctx.Sess.Srv.recordFightReelLoad(ctx)
+	// 咬断线组以 14/8 为节拍：鱼在挣扎时按官方概率掷骰，命中即断组。
+	ctx.Sess.Srv.maybeBiteOff(ctx)
 	return nil, true
 }
 
@@ -1766,6 +1843,7 @@ func hFishingEnd(ctx *Ctx) ([]byte, bool) {
 	st.mu.Lock()
 	st.InWater = false
 	st.NeedBite = false
+	resetMarineLayerLocked(st)
 	st.mu.Unlock()
 	body, ok := ctx.Sess.Srv.fishingEndSettle(ctx)
 	ctx.Log.Info("14/4 收竿", "handled", ok, "bytes", len(body))

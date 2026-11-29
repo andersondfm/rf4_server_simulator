@@ -32,6 +32,10 @@ a{color:var(--accent)}
 .tabs button:hover{color:var(--text)}
 .tabs button.on{color:var(--text);border-bottom-color:var(--accent)}
 .health{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-2);white-space:nowrap}
+.lang-switch{display:flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap;margin-left:14px}
+.lang-switch a{color:var(--muted);text-decoration:none;padding:2px 7px;border-radius:6px;border:1px solid transparent}
+.lang-switch a:hover{color:var(--text)}
+.lang-switch a[aria-current=true]{color:var(--text);background:var(--surface-3);border-color:var(--line-strong)}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}
 .dot.ok{background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
 .dot.warn{background:var(--warn);box-shadow:0 0 0 3px var(--warn-soft)}
@@ -187,6 +191,7 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
 .gate-card h2{margin:0 0 6px;font-size:18px;font-weight:650}
 .gate-card p{margin:0 0 20px;color:var(--muted);font-size:13px}
 
+.hero-actions .btn:not(.pri),.hero .btn:not(.pri){background:var(--surface);border-color:var(--line);color:var(--text)}
 #updateToast{position:fixed;right:20px;bottom:20px;z-index:50;max-width:360px;padding:12px 16px;border-radius:10px;background:var(--surface-3);border:1px solid var(--line-strong);box-shadow:0 12px 32px #0009;font-size:13px;opacity:0;transform:translateY(8px);transition:.2s;pointer-events:none}
 #updateToast.on{opacity:1;transform:none}
 #updateToast.warn{border-color:#e0a74366}
@@ -211,6 +216,209 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   .svc-table .hide-sm{display:none}
   .svc-table td,.svc-table th{padding:10px 12px}
 }
+
+/* ===== 换肤：与管理后台同一套「航拍」语言（纸面 + 墨字 + 金线 + 照片顶带）===== */
+@font-face{font-family:'KirakaraMaru';src:url('/admin/app/fonts/kirakara-min.woff2') format('woff2');font-weight:400;font-display:swap}
+@font-face{font-family:'KirakaraMaru';src:url('/admin/app/fonts/kirakara-bold-min.woff2') format('woff2');font-weight:700;font-display:swap}
+:root{
+  --bg:#e9e3d1;--surface:#fbf8ec;--surface-2:#efe9d8;--surface-3:#e3dcc7;
+  --line:rgba(15,26,22,.15);--line-strong:rgba(15,26,22,.28);
+  --text:#0f1a16;--text-2:#3c4a43;--muted:#6d7a72;
+  --accent:#a8762a;--accent-ink:#fffdf2;--accent-soft:rgba(168,118,42,.13);
+  --ok:#3f7f57;--ok-soft:rgba(63,127,87,.12);--warn:#a8762a;--warn-soft:rgba(168,118,42,.13);--bad:#b4483f;--bad-soft:rgba(180,72,63,.12);
+  --r:16px;--r-sm:10px;
+  --mono:ui-monospace,"Cascadia Mono","SF Mono",Consolas,monospace;
+  --display:'KirakaraMaru',system-ui,'Microsoft YaHei',sans-serif;
+}
+body{background:var(--bg);color:var(--text);font:14px/1.62 var(--display);-webkit-font-smoothing:antialiased;position:relative}
+/* 底色向照片靠：一层很淡的航拍照片铺满整页，白纸不再刺眼 */
+body::before{content:"";position:fixed;inset:0;background:url('/admin/app/bg-hero.jpg') no-repeat 50% 32%/cover;opacity:.085;pointer-events:none;z-index:0}
+.main{position:relative;z-index:1}
+.topbar{height:64px;gap:26px;padding:0 26px;border-bottom:0;
+  background:#0b1412 url('/admin/app/bg-hero.jpg') no-repeat 50% 42%/cover;
+  box-shadow:inset 0 -1px 0 rgba(255,255,255,.10)}
+.topbar::before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(6,12,10,.86) 0%,rgba(6,12,10,.62) 34%,rgba(6,12,10,.34) 100%);pointer-events:none}
+.topbar{position:relative}
+.topbar>*{position:relative;z-index:1}
+.brand{gap:12px;font-size:17px;font-weight:700;color:#fbfaf3;letter-spacing:.01em}
+.brand-mark{width:32px;height:32px;border-radius:50%;background:rgba(255,253,242,.14);color:#f6e6c2;border:1px solid rgba(255,253,242,.28)}
+.tabs{gap:6px;align-self:center}
+.tabs button{border:1px solid transparent;border-radius:999px;height:34px;padding:0 18px;font-size:14px;color:rgba(251,250,243,.72);font-weight:600;margin:0}
+.tabs button:hover{color:#fffdf2;background:rgba(255,253,242,.10)}
+.tabs button.on{background:#fbfaf3;color:#0f1a16;border-color:#fbfaf3;box-shadow:0 6px 18px -12px rgba(0,0,0,.6)}
+.health{color:rgba(251,250,243,.92);font-size:12.8px;padding:5px 12px 5px 10px;border:1px solid rgba(251,250,243,.3);border-radius:999px;background:rgba(251,250,243,.08)}
+.health .dot{width:7px;height:7px}
+.dot{background:rgba(251,250,243,.6)}
+.dot.ok{background:#8fd3a6;box-shadow:0 0 0 3px rgba(143,211,166,.22)}
+.dot.warn{background:#e6c07a;box-shadow:0 0 0 3px rgba(230,192,122,.22)}
+.dot.bad{background:#e08a80;box-shadow:0 0 0 3px rgba(224,138,128,.22)}
+
+.main{height:calc(100vh - 64px);background:var(--bg)}
+.page{max-width:1560px;padding:34px 30px 72px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 14px 30px -26px rgba(15,26,22,.55)}
+.section-title{margin:30px 0 10px}
+.section-title h2{margin:0;font:400 26px/1.3 var(--display);letter-spacing:.01em;color:var(--ink,#0f1a16)}
+.section-title span{font-size:13.2px;color:var(--muted)}
+
+.btn{height:36px;padding:0 16px;border-radius:10px;border:1px solid var(--line);
+  background:var(--surface);color:var(--text);font-weight:600;font-size:13.4px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.7)}
+.btn:hover{background:#fffdf2;border-color:color-mix(in srgb,var(--accent) 52%,var(--line))}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:#fffdf2;box-shadow:none}
+.btn.pri:hover{background:#b9852f;border-color:#b9852f}
+.btn.alt,.btn.ghost{background:transparent;border-color:var(--line);color:var(--muted);box-shadow:none}
+.btn.alt:hover,.btn.ghost:hover{background:var(--surface-2);border-color:var(--line);color:var(--text)}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--muted)}
+.btn.ghost:hover{background:var(--surface-2);color:var(--text)}
+.btn.danger{background:transparent;border-color:rgba(180,72,63,.42);color:#b4483f}
+.btn.danger:hover{background:var(--bad-soft);border-color:#b4483f;color:#b4483f}
+.btn.lg{height:44px;padding:0 22px;font-size:15px;border-radius:11px}
+.btn.sm{height:30px;padding:0 11px;font-size:12px;border-radius:8px}
+
+.hero{padding:22px 24px;gap:22px}
+.hero-icon{background:var(--surface-2);color:var(--muted);border:1px solid var(--line)}
+.hero[data-tone=ok] .hero-icon{background:var(--ok-soft);color:var(--ok);border-color:rgba(63,127,87,.28)}
+.hero[data-tone=warn] .hero-icon{background:var(--warn-soft);color:var(--warn);border-color:rgba(168,118,42,.30)}
+.hero[data-tone=bad] .hero-icon{background:var(--bad-soft);color:var(--bad);border-color:rgba(180,72,63,.30)}
+.hero-copy h1{margin:0;font:400 36px/1.22 var(--display);color:var(--text)}
+.hero-copy p{margin:4px 0 0;color:var(--muted);font-size:13.2px}
+
+.pill{height:22px;border-radius:999px;background:transparent;border:1px solid var(--line);
+  color:var(--muted);padding:0 9px;font-size:11.8px;font-weight:600}
+.pill::before{display:none}
+.pill.ok{border-color:rgba(63,127,87,.45);background:transparent;color:#3f7f57}
+.pill.warn{border-color:rgba(168,118,42,.5);background:transparent;color:#a8762a}
+.pill.bad{border-color:rgba(180,72,63,.5);background:transparent;color:#b4483f}
+.pill.idle{color:var(--muted)}
+
+.notice{border-radius:12px;font-size:13px}
+.notice.bad{background:rgba(180,72,63,.07);border-color:rgba(180,72,63,.3);color:#8f3b34}
+.notice.warn{background:rgba(168,118,42,.08);border-color:rgba(168,118,42,.32);color:#7d5720}
+.notice.ok{background:rgba(63,127,87,.08);border-color:rgba(63,127,87,.3);color:#2f6245}
+.notice.info{background:rgba(15,26,22,.05);border-color:var(--line);color:var(--text-2)}
+
+.update-banner{border-radius:12px;border:1px solid rgba(168,118,42,.35);background:rgba(168,118,42,.07);color:#6f4c17;font-size:13px;margin-bottom:18px}
+.update-banner.muted{border-color:var(--line);background:var(--surface);color:var(--muted)}
+.update-banner.warn{border-color:rgba(168,118,42,.45);background:rgba(168,118,42,.09);color:#6f4c17}
+
+input[type=text]{height:38px;border-radius:10px;border:1px solid var(--line-strong);background:#fffef7;
+  font-family:var(--mono);font-size:13.2px;color:var(--text);padding:0 12px}
+input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(168,118,42,.16)}
+input[type=checkbox]{accent-color:var(--accent)}
+
+.seg{background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:3px}
+.seg button{border-radius:999px;height:28px;padding:0 14px;color:var(--muted);font-weight:600;font-size:12.8px}
+.seg button:hover{color:var(--text)}
+.seg button.on{background:var(--surface);color:var(--text);box-shadow:0 1px 2px rgba(15,26,22,.1)}
+
+.step{padding:24px 28px;border-top:1px solid var(--line-soft,rgba(15,26,22,.08))}
+.step:first-child{border-top:0}
+.step-mark{border:1.5px solid var(--line-strong);color:var(--muted);font-family:var(--display)}
+.step.done .step-mark{background:#3f7f57;border-color:#3f7f57;color:#fffdf2}
+.step.todo .step-mark{border-color:#a8762a;color:#a8762a}
+.step-head b{font-size:16.4px;font-weight:700}
+.step-desc{font-size:13.8px;color:var(--muted);margin-top:5px;line-height:1.66}
+.step-desc code,.path-hint code{font-family:var(--mono);font-size:11.8px;color:var(--text-2);background:var(--surface-2);border:1px solid var(--line);border-radius:5px;padding:1px 5px}
+.path-hint{color:var(--muted)}
+
+.tile{padding:18px 20px}
+.tile-head b{font-size:15px;font-weight:700}
+.tile p{font-size:12.6px;color:var(--muted);line-height:1.6}
+
+.menu-list{background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 40px -22px rgba(15,26,22,.5);padding:5px}
+.menu-list button{border-radius:8px;color:var(--text);font-size:13.2px}
+.menu-list button:hover{background:var(--surface-2)}
+.menu-list button.danger{color:#b4483f}
+
+.svc-table th{font-size:11.4px;letter-spacing:.06em;color:var(--muted);border-bottom:1px solid var(--line);padding:9px 16px;text-transform:none}
+.svc-table td{border-bottom:1px solid var(--line-soft,rgba(15,26,22,.08));font-size:13.2px}
+.svc-table tr:last-child td{border-bottom:0}
+.svc-name b{font-weight:700}
+.svc-name code{font-family:var(--mono);color:var(--muted);font-size:11.6px}
+.logbox{border-radius:16px}
+.log-toolbar{border-bottom:1px solid var(--line);background:transparent}
+.logs{background:var(--surface);border:0;border-top:1px solid var(--line)}
+.log{font-family:var(--mono);font-size:12.2px;line-height:1.72;color:var(--muted)}
+.log .ln{grid-template-columns:66px 46px minmax(0,1fr);gap:10px;padding:1px 16px}
+.log .ln:hover{background:var(--surface-2)}
+.log .t{color:var(--muted)}
+.log .lv.INFO{color:#7d8a83}.log .lv.WARN{color:#a8762a}.log .lv.ERROR{color:#b4483f}.log .lv.DEBUG{color:#8b968f}
+.log .m{color:var(--text-2)}
+.log .ln.WARN .m{color:#7d5720}.log .ln.ERROR .m{color:#8f3b34}
+
+.version-card{padding:18px 20px}
+.version-value strong{color:var(--text)}
+.version-note{color:var(--muted)}
+.version-connection.connected{color:#3f7f57}.version-connection.connected i{background:#3f7f57}
+.version-connection.checking{color:#a8762a}.version-connection.checking i{background:#a8762a}
+.version-connection.error{color:#b4483f}.version-connection.error i{background:#b4483f}
+
+.admin-gate{background:var(--bg)}
+.frame{background:var(--bg)}
+#updateToast{background:var(--surface);border:1px solid var(--line);color:var(--text);box-shadow:0 18px 40px -22px rgba(15,26,22,.5);border-radius:12px}
+
+::-webkit-scrollbar-thumb{background:rgba(15,26,22,.18);border:2px solid var(--bg);border-radius:10px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+
+/* 工作台 / 后台信息 / 开源声明 / 后台视图铺满 */
+.card.pad{padding:4px 20px 6px}
+table.wk{width:100%;border-collapse:collapse;font-size:14.4px}
+table.wk th{font-size:10.4px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);text-align:left;padding:10px 0;border-bottom:1px solid var(--line-strong);font-weight:600;white-space:nowrap}
+table.wk th.num{text-align:right}
+table.wk td{padding:14px 0;border-bottom:1px solid var(--line-soft);vertical-align:top}
+table.wk tr:last-child td{border-bottom:0}
+table.wk td.num{text-align:right;white-space:nowrap}
+table.wk b{display:block;font-weight:650;color:var(--text);font-size:15px}
+.mono{font:11.6px/1.5 var(--mono);color:var(--muted);margin-top:3px}
+.muted{color:var(--muted)}
+.ops{display:inline-flex;gap:6px;justify-content:flex-end}
+dl.info{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0 28px}
+dl.info>div{display:flex;justify-content:space-between;gap:14px;padding:9px 0;border-bottom:1px solid var(--line-soft)}
+dl.info dt{color:var(--muted);font-size:13.4px;white-space:nowrap}
+dl.info dd{margin:0;font-weight:600;font-size:14.2px;text-align:right}
+.notice.info.piracy{margin:18px 0 0;background:var(--surface-2);border:1px solid var(--line);color:var(--text-2);font-size:12.8px;line-height:1.65;padding:12px 16px;border-radius:12px}
+body.in-admin .topbar{display:none}
+body.in-admin .main{height:100vh}
+#backHome{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:40;display:none;height:36px;padding:0 16px;border-radius:999px;box-shadow:0 12px 30px -14px rgba(15,26,22,.6)}
+body.in-admin #backHome{display:inline-flex}
+
+/* 首页两栏：左边原有内容，右边使用说明 + 运行日志 */
+.page{max-width:1240px}
+.home-grid{display:grid;grid-template-columns:minmax(0,1fr) 404px;gap:30px;align-items:start}
+#view-control .page{display:grid;grid-template-columns:minmax(0,1fr) 470px;gap:40px;align-items:start;max-width:1560px}
+.home-main{min-width:0}
+.workbench{overflow-x:auto}
+.workbench table{min-width:620px}
+.frame-notice{position:absolute;right:12px;top:8px;z-index:2}
+.home-side{min-width:0;position:sticky;top:18px}
+.loginbox{padding:18px 20px;margin-bottom:24px}
+.loginbox p{margin:0 0 14px;font-size:13px;line-height:1.66;color:var(--text-2)}
+.loginbox .lrow{display:flex;gap:12px;flex-wrap:wrap}
+.loginbox .lrow label{display:flex;flex-direction:column;gap:6px;flex:1 1 140px;font-size:12.2px;color:var(--muted)}
+.loginbox input{height:40px;padding:0 12px;border-radius:10px;border:1px solid rgba(16,29,26,.28);background:#fffef7;color:var(--text);font:14px/1 var(--mono)}
+.loginbox input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(168,118,42,.18)}
+.loginbox .lact{display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap}
+.loginbox .lact .muted{font-size:12.4px}
+.guide{padding:4px 20px 8px}
+.guide section{padding:15px 0;border-bottom:1px solid var(--line-soft)}
+.guide section:last-child{border-bottom:0}
+.guide h3{margin:0 0 5px;font-size:14.6px;font-weight:650;color:var(--text)}
+.guide p{margin:0;color:var(--text-2);font-size:13.6px;line-height:1.74}
+.guide code{font-family:var(--mono);font-size:11.6px;background:var(--surface-2);border:1px solid var(--line);border-radius:5px;padding:1px 5px}
+.log-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px}
+.log-bar .check{margin:0}
+.log-bar .seg button{padding:0 12px;height:30px;font-size:12.4px}
+.home-log{height:352px;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:6px 0;font:12px/1.72 var(--mono)}
+.home-log .ln{display:grid;grid-template-columns:60px 44px minmax(0,1fr);gap:8px;padding:1px 12px}
+.home-log .ln:hover{background:var(--surface-2)}
+.home-log .t{color:var(--muted)}
+.home-log .lv{font-size:10.2px;font-weight:700;letter-spacing:.03em;color:var(--muted)}
+.home-log .lv.INFO{color:#7d8a83}.home-log .lv.WARN{color:#a8762a}.home-log .lv.ERROR{color:#b4483f}
+.home-log .m{color:var(--text-2);word-break:break-word;white-space:pre-wrap}
+.home-log .ln.WARN .m{color:#7d5720}.home-log .ln.ERROR .m{color:#8f3b34}
+@media (max-width:1180px){.home-grid,#view-control .page{grid-template-columns:minmax(0,1fr)}.home-side{position:static}}
 </style>
 </head>
 <body>
@@ -222,15 +430,16 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
   <nav class="tabs" role="tablist" aria-label="页面">
     <button id="tab-control" class="on" role="tab" aria-selected="true" onclick="showView('control')">首页</button>
     <button id="tab-admin" role="tab" aria-selected="false" onclick="showView('admin')">管理后台</button>
-    <button id="tab-diag" role="tab" aria-selected="false" onclick="showView('diag')">诊断</button>
   </nav>
   <div class="health" title="服务器状态"><i class="dot" id="dot"></i><span id="healthText">正在连接…</span></div>
+  <nav id="lang-switch" class="lang-switch"></nav>
 </header>
 
 <main class="main">
   <!-- 首页：只回答「现在能不能玩、还差什么」 -->
   <section id="view-control" class="view scroll on" role="tabpanel">
     <div class="page">
+      <div class="home-main">
       <div class="update-banner" id="updateBanner" hidden>
         <span id="updateText"></span>
         <span class="update-actions">
@@ -258,13 +467,14 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
               <div class="menu-list" id="serverMenu" hidden>
                 <button onclick="act('start','')">启动服务器</button>
                 <button onclick="act('restart','')">重启服务器</button>
+                <button id="clientOnly" onclick="launchGame()">只启动游戏客户端</button>
                 <button class="danger" onclick="act('stop','')">停止服务器</button>
               </div>
             </div>
           </div>
         </div>
       </div>
-      <div class="notice bad game-msg" id="lastError" hidden></div>
+      <div class="notice bad game-msg" id="lastError" hidden><span class="grow"></span><button class="btn ghost sm" onclick="openProcessLog()">查看日志</button></div>
       <div class="game-msg" id="gameNotice" hidden></div>
 
       <div class="section-title"><h2>开始前确认这三件事</h2><span id="stepsSummary"></span></div>
@@ -305,12 +515,35 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
         </div>
       </div>
 
+      <div class="section-title"><h2>服务器工作台</h2><span id="wkSummary" class="pill idle">读取中</span></div>
+      <div class="card pad workbench">
+        <table class="wk">
+          <thead><tr><th>组件</th><th>状态</th><th class="num">已运行</th><th class="num">自动重启</th><th class="num">操作</th></tr></thead>
+          <tbody id="wkBody"><tr><td colspan="5" class="muted">正在读进程列表…</td></tr></tbody>
+        </table>
+      </div>
+
+      <div class="section-title"><h2>后台信息</h2><span id="infoHint" class="pill idle">未读取</span></div>
+      <div class="card pad">
+        <dl class="info">
+          <div><dt>管理后台</dt><dd><a href="#admin" onclick="showView('admin');return false">/admin/</a></dd></div>
+          <div><dt>后台账号</dt><dd id="infoUser">admin</dd></div>
+          <div><dt>服务地址</dt><dd id="infoHost">127.0.0.1:9500</dd></div>
+          <div><dt>可调参数</dt><dd id="infoTunables">—</dd></div>
+          <div><dt>档案 / 物品</dt><dd id="infoCounts">—</dd></div>
+          <div><dt>邮件 / 审计</dt><dd id="infoCounts2">—</dd></div>
+        </dl>
+        <p class="hint">这些数字是服务器库的只读统计，每 30 秒随状态一起刷新；要改内容请进管理后台。</p>
+      </div>
+
+      <div class="notice info piracy">本项目免费开源，作者未收取任何费用，谨防被骗，五个QQ交流群：379233540、225460820、1128152596、1134665746、1135201674</div>
+
       <div class="section-title"><h2>更多</h2></div>
       <div class="tiles">
         <div class="card tile">
           <div class="tile-head"><b>诊断与日志</b></div>
-          <p>查看各服务组件的运行状态、实时日志和版本信息，遇到问题时可以复制日志反馈。</p>
-          <div class="row"><button class="btn" onclick="showView('diag')">打开诊断</button></div>
+          <p>游戏逻辑和登录与连接进程的标准输出。</p>
+          <div class="row"><button class="btn" onclick="openProcessLog()">去看诊断</button></div>
         </div>
         <div class="card tile">
           <div class="tile-head"><b>管理后台</b></div>
@@ -318,66 +551,760 @@ input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
           <div class="row"><button class="btn" onclick="showView('admin')">打开管理后台</button></div>
         </div>
       </div>
+      </div><!-- /home-main -->
+
+      <aside class="home-side">
+        <div class="section-title"><h2>管理后台登录</h2><span class="pill" id="adState">未登录</span></div>
+        <div class="card loginbox">
+          <p>登录后才能改玩家数据、保存设置。不登录也能看总览、商店、参数、水域这些页面，玩家管理会拦着。</p>
+          <div class="lrow">
+            <label>账号<input id="adUser" value="admin" autocomplete="username"></label>
+            <label>密码<input id="adPass" type="password" autocomplete="current-password" placeholder="见 config.yaml"></label>
+          </div>
+          <div class="lact">
+            <button class="btn pri" id="adLogin" onclick="adminLogin()">登录</button>
+            <a class="btn ghost" href="#admin" onclick="showView('admin');return false">打开管理后台</a>
+            <span class="muted" id="adHint">账号密码在 config.yaml 的 admin 段</span>
+          </div>
+        </div>
+        <div class="section-title"><h2>使用说明</h2><span class="pill">照着做就行</span></div>
+        <div class="card guide">
+          <section>
+            <h3>1 · 先确认「游戏本体路径」</h3>
+            <p>首页最上面会显示它读到的 <code>rf4_x64.exe</code> 路径。路径不对就在下面点「更换路径」重新选一次；选对了「开始游戏」按钮才会亮。</p>
+          </section>
+          <section>
+            <h3>2 · 点「开始游戏」</h3>
+            <p>两个组件都在运行后，再启动游戏本体。「只启动游戏客户端」不会启动或重启服务。</p>
+          </section>
+          <section>
+            <h3>3 · 连本地服务器还是官方</h3>
+            <p>「让游戏连到本地服务器」里选本地，游戏登录时会连到这台电脑；想回官方服就切回官方，然后重新登录游戏。切换只改本机 hosts，不改游戏文件。</p>
+          </section>
+          <section>
+            <h3>4 · 管理后台能做什么</h3>
+            <p>点顶栏「管理后台」：改角色等级/货币/背包、调整每个商店的覆盖价、设置各水域出什么鱼、改钓鱼手感参数、给玩家发邮件、看审计日志。账号是 <code>admin</code>，密码在 <code>config.yaml</code> 的 <code>admin.password</code>。</p>
+          </section>
+          <section>
+            <h3>5 · 出问题了看哪里</h3>
+            <p>右侧「运行日志」显示所选组件的标准输出。重启服务会让正在游戏的玩家掉线。</p>
+          </section>
+          <section>
+            <h3>6 · 存档与备份</h3>
+            <p>角色数据都在本目录的 <code>data/rf4server.db</code>，复制这个文件就是完整备份；换版本前先备份它。</p>
+          </section>
+        </div>
+
+        <div class="section-title"><h2>运行日志</h2><span id="logHint" class="pill idle">读取中</span></div>
+        <div class="log-bar">
+          <div class="seg" role="tablist">
+            <button id="logTabGameserver" class="on" role="tab" onclick="selectLog('gameserver')">游戏逻辑</button>
+            <button id="logTabGateway" role="tab" onclick="selectLog('gateway')">登录与连接</button>
+          </div>
+          <label class="check"><input type="checkbox" id="logOnlyBad" onchange="renderHomeLogs()"> 只看警告和错误</label>
+          <button class="btn ghost sm" onclick="refreshHomeLogs(true)">刷新</button>
+          <button class="btn ghost sm" onclick="copyHomeLogs(false)">复制筛选结果</button>
+          <button class="btn ghost sm" onclick="copyHomeLogs(true)">复制全部</button>
+          <span id="logCopyStatus" role="status"></span>
+        </div>
+        <div class="home-log" id="logs"><div class="ln"><span class="m">正在读日志…</span></div></div>
+        <div class="section-title" style="margin-top:26px"><h2>版本与更新</h2></div>
+        <div class="card version-card" id="versionCard">
+          <div class="version-main">
+            <span class="version-connection" id="versionConnection"><i></i><span id="versionConnectionText">等待检查</span></span>
+            <div class="version-values">
+              <div class="version-value"><span>正在运行</span><strong id="currentVersion">读取中…</strong></div>
+              <div class="version-value"><span>最新发布</span><strong id="latestVersion">读取中…</strong></div>
+            </div>
+            <div class="version-note" id="versionNote">正在读取版本信息…</div>
+          </div>
+          <div class="version-links">
+            <a class="btn" href="https://gh-proxy.com/https://github.com/OpenFisherCommunity/rf4_server_simulator/releases" target="_blank" rel="noreferrer">发布页（国内加速）</a>
+            <a class="btn alt" href="https://github.com/OpenFisherCommunity/rf4_server_simulator/releases" target="_blank" rel="noreferrer">GitHub 发布页</a>
+          </div>
+        </div>
+      </aside>
     </div>
   </section>
 
   <!-- 管理后台 -->
   <section id="view-admin" class="view admin-view" role="tabpanel">
+    <div id="frameNotice" class="notice warn frame-notice" role="status" hidden>状态连接中断，已保留当前后台页面。</div>
     <div class="admin-gate" id="adminGate">
       <div class="card gate-card">
         <h2 id="gateTitle">管理后台准备中</h2>
         <p id="gateText">正在读取状态…</p>
         <button id="gateStart" class="btn pri" onclick="retryAdmin()" disabled>重试</button>
+        <button class="btn" onclick="showView('control');document.getElementById('tab-control').focus()">返回首页</button>
       </div>
     </div>
     <iframe id="adminFrame" class="frame" title="管理后台" src="about:blank"></iframe>
   </section>
 
-  <!-- 诊断：给排查问题和反馈 bug 用 -->
-  <section id="view-diag" class="view scroll" role="tabpanel">
-    <div class="page">
-      <div class="section-title" style="margin-top:0"><h2>服务组件</h2><span>服务器由下面几个程序组成，通常不需要单独操作</span></div>
-      <div class="card"><table class="svc-table"><thead><tr><th>组件</th><th>状态</th><th class="hide-sm">已运行</th><th class="hide-sm">自动重启</th><th></th></tr></thead><tbody id="cards"></tbody></table></div>
-
-      <div class="section-title"><h2>运行日志</h2><span>遇到问题反馈时，请附上这里的内容</span></div>
-      <div class="card logbox">
-        <div class="log-toolbar">
-          <div class="seg" id="logTabs"></div>
-          <label class="check"><input type="checkbox" id="onlyIssues" onchange="applyLogFilter()">只看警告和错误</label>
-          <span class="spacer"></span>
-          <button class="btn ghost sm" onclick="copyLog()">复制日志</button>
-        </div>
-        <div class="logs" id="logs"></div>
-      </div>
-
-      <div class="section-title"><h2>版本</h2></div>
-      <div class="card version-card" id="versionCard">
-        <div class="version-main">
-          <span class="version-connection" id="versionConnection"><i></i><span id="versionConnectionText">等待检查</span></span>
-          <div class="version-values">
-            <div class="version-value"><span>正在运行</span><strong id="currentVersion">读取中…</strong></div>
-            <div class="version-value"><span>最新发布</span><strong id="latestVersion">读取中…</strong></div>
-          </div>
-          <div class="version-note" id="versionNote">正在读取版本信息…</div>
-        </div>
-        <div class="version-links">
-          <a class="btn" href="https://gh-proxy.com/https://github.com/OpenFisherCommunity/rf4_server_simulator/releases" target="_blank" rel="noreferrer">发布页（国内加速）</a>
-          <a class="btn alt" href="https://github.com/OpenFisherCommunity/rf4_server_simulator/releases" target="_blank" rel="noreferrer">GitHub 发布页</a>
-        </div>
-      </div>
-    </div>
-  </section>
 </main>
 
+<!--RF4-I18N-START-->
+<script>window.RF4_LANG="zh";</script>
+<script>
+// 生成物：不要手改。源文件 tools/panel_en.py + tools/panel_ru.py，生成命令 tools/gen_panel_i18n.py。
+// 口径：只翻「用户看得到的字」（文本节点 + title/placeholder/aria-label/alt）；
+// 日志正文、玩家数据不在字典里，因而保留中文。zh 页不做任何替换。
+// 回退链：ru → en → zh 原文。缺译不会露 key，也不会空白。
+(function () {
+  var CHAIN = ["ru", "en", "zh"];
+  var MAPS = {
+  "en": {
+    "/admin/ · 本页": "/admin/ · this page",
+    "1 · 先确认「游戏本体路径」": "1 · Confirm the game path first",
+    "2 · 点「开始游戏」": "2 · Click \"Start game\"",
+    "3 · 连本地服务器还是官方": "3 · Local server or official",
+    "4 · 管理后台能做什么": "4 · What the admin console does",
+    "5 · 出问题了看哪里": "5 · Where to look when something breaks",
+    "6 · 存档与备份": "6 · Save data and backups",
+    "GitHub 发布页": "Releases on GitHub",
+    "RF4 本地服务器": "RF4 Local Server",
+    "· 来源：": "· source:",
+    "»": "»",
+    "、": ", ",
+    "。": ".",
+    "「": "\"",
+    "「让游戏连到本地服务器」里选本地，游戏登录时会连到这台电脑；想回官方服就切回官方，然后重新登录游戏。切换只改本机 hosts，不改游戏文件。": "Under \"Make the game connect to the local server\", pick local and game sign-in connects to this PC; to go back to the official server, switch back and sign in to the game again. Switching only changes this PC's hosts file, not the game files.",
+    "」": "\"",
+    "」「": ", ",
+    "」没有正常运行。请在组件表中查看对应进程日志。": "\" is not running properly. Check that process's log in the component table.",
+    "一切就绪，可以开始游戏了。已稳定运行": "Everything is ready; you can start the game. Running stable for",
+    "下载（国内加速）": "Download (mirror)",
+    "两个组件都在运行后，再启动游戏本体。「只启动游戏客户端」不会启动或重启服务。": "Once both components are running, start the game itself. \"Launch game client only\" does not start or restart the services.",
+    "从 GitHub 下载": "Download from GitHub",
+    "件 · 档案": "items · profiles",
+    "你正在使用最新版本。": "You are using the latest version.",
+    "使用说明": "How to use",
+    "例如 D:\\Games\\RF4\\rf4_x64.exe": "e.g. D:\\Games\\RF4\\rf4_x64.exe",
+    "保存": "Save",
+    "保存失败": "Save failed",
+    "修改角色和背包、调整商店价格、设置各水域出什么鱼、给玩家发邮件。": "Edit characters and inventory, adjust shop prices, choose which fish each water spawns, and send mail to players.",
+    "停止": "Stop",
+    "停止中": "Stopping",
+    "停止后正在游戏中的玩家会掉线。确定停止吗？": "Stopping drops players who are in game. Stop anyway?",
+    "停止服务器": "Stop server",
+    "先填密码": "Enter the password first",
+    "全部完成": "All done",
+    "全部运行中": "All running",
+    "准备中": "Preparing",
+    "分": "min",
+    "分钟": "min",
+    "切换失败": "Switch failed",
+    "切换游戏连接失败：": "Failed to switch the game connection: ",
+    "刚刚启动": "Started just now",
+    "初始化失败": "Initialization failed",
+    "刷新": "Refresh",
+    "加速下载": "Mirrored download",
+    "去看诊断": "Open diagnostics",
+    "发布页（国内加速）": "Releases (mirror)",
+    "只启动游戏客户端": "Launch game client only",
+    "只看警告和错误": "Warnings and errors only",
+    "可调参数": "Tunables",
+    "右侧「运行日志」显示所选组件的标准输出。重启服务会让正在游戏的玩家掉线。": "\"Runtime logs\" on the right show the standard output of the selected component. Restarting the services drops players who are in game.",
+    "后台信息": "Console info",
+    "后台账号": "Console account",
+    "启动": "Start",
+    "启动中": "Starting",
+    "启动后会在后台检查新版本，不影响正常使用。": "New versions are checked in the background after start; this does not affect normal use.",
+    "启动后才能进入游戏。": "Start it before entering the game.",
+    "启动器可能已经退出。请重新打开「启动服务器」，再刷新本页面。": "The launcher may have exited. Open \"Start server\" again, then refresh this page.",
+    "启动失败": "Launch failed",
+    "启动服务器": "Start server",
+    "告诉我游戏装在哪里": "Tell me where the game is installed",
+    "处理游戏登录，把游戏连接转给游戏逻辑": "Handles game sign-in and passes the connection to game logic",
+    "复制全部": "Copy all",
+    "复制失败，请手动选中日志复制。": "Copy failed; select the logs and copy them manually.",
+    "复制筛选结果": "Copy filtered",
+    "天": "d",
+    "存档初始化完成后会自动打开。": "It opens automatically once save initialization finishes.",
+    "官方下载": "Official download",
+    "官方服务器": "Official server",
+    "密码": "Password",
+    "小技巧：在文件夹里按住 Shift 右键点击 rf4_x64.exe，选「复制为路径」。启动时会附带": "Tip: in the folder, hold Shift and right-click rf4_x64.exe, then choose \"Copy as path\". The game starts with",
+    "小时": "h",
+    "已保存游戏位置。": "Game location saved.",
+    "已停止": "Stopped",
+    "已加载": "Loaded",
+    "已崩溃": "Crashed",
+    "已是最新": "Up to date",
+    "已登录": "Signed in",
+    "已设置": "Set",
+    "已设置好：游戏登录时会连到这台电脑上的服务器。想回官方服务器玩，切回来并重新登录游戏即可。": "All set: game sign-in connects to the server on this PC. To play on the official server, switch back and sign in to the game again.",
+    "已读取": "Read",
+    "已运行": "Uptime",
+    "已连接": "Connected",
+    "库未就绪": "Database not ready",
+    "开始前确认这三件事": "Check these three things first",
+    "开始游戏": "Start game",
+    "异常": "Error",
+    "打开管理后台": "Open admin console",
+    "找到游戏安装目录下的": "In the game install folder, find",
+    "抢先体验预览版": "Try the preview",
+    "操作": "Actions",
+    "操作失败": "Action failed",
+    "日志": "Logs",
+    "日志读取失败": "Failed to read logs",
+    "暂无": "None",
+    "暂时读不到版本信息。": "Can't read version info right now.",
+    "暂时连不上更新服务器，显示的是上次检查到的版本。稍后会自动重试。": "Can't reach the update server right now; showing the version from the last check. It retries automatically.",
+    "暂时连不上更新服务器，稍后会自动重试。不影响正常使用。": "Can't reach the update server right now; it retries automatically. This does not affect normal use.",
+    "更多": "More",
+    "更新服务已连接。": "Update server connected.",
+    "最新发布": "Latest release",
+    "最新预览版": "Latest preview",
+    "最近一次出错：": "Last error:",
+    "有新版本": "Update available",
+    "有新版本可以下载。": "A new version is available.",
+    "有组件异常": "A component has an error",
+    "服务器会在后台自动启动，出问题时也会自动重启。": "The server starts in the background, and restarts itself if something goes wrong.",
+    "服务器工作台": "Server workbench",
+    "服务器已停止": "Server stopped",
+    "服务器操作": "Server actions",
+    "服务器有部分功能没有运行": "Some server components are not running",
+    "服务器正在启动": "The server is starting",
+    "服务器状态": "Server status",
+    "服务器运行中": "Server running",
+    "服务地址": "Service address",
+    "未就绪": "Not ready",
+    "未登录": "Signed out",
+    "未知": "Unknown",
+    "未设置": "Not set",
+    "未读取": "Not read",
+    "本地服务器": "Local server",
+    "本地服务器在运行": "Local server is running",
+    "本地构建": "Local build",
+    "本项目免费开源，作者未收取任何费用，谨防被骗，五个QQ交流群：379233540、225460820、1128152596、1134665746、1135201674": "This project is free and open source; the author charges nothing. Beware of scams. Five QQ groups: 379233540, 225460820, 1128152596, 1134665746, 1135201674.",
+    "构建": "Build",
+    "构建：": "Build: ",
+    "查看日志": "View logs",
+    "档案 / 物品": "Profiles / items",
+    "检查中": "Checking",
+    "检查更新失败": "Update check failed",
+    "正在准备": "Preparing",
+    "正在启动": "Starting",
+    "正在启动游戏…": "Launching the game…",
+    "正在导入游戏资料并初始化存档，通常不超过一分钟。": "Importing game data and initializing saves; usually under a minute.",
+    "正在检查更新": "Checking for updates",
+    "正在读取版本信息…": "Reading version info…",
+    "正在读取状态…": "Reading status…",
+    "正在读日志…": "Reading logs…",
+    "正在读进程列表…": "Reading the process list…",
+    "正在运行": "Current",
+    "正在连接": "Connecting",
+    "正在连接…": "Connecting…",
+    "正在连接更新服务器…": "Connecting to the update server…",
+    "正在连接本地服务器…": "Connecting to the local server…",
+    "正在重试…": "Retrying…",
+    "正式版": "stable release",
+    "没有可复制的日志。": "No logs to copy.",
+    "没有警告或错误。": "No warnings or errors.",
+    "没能启动游戏：": "Could not launch the game: ",
+    "游戏已启动，窗口出现可能需要几秒钟。": "The game has launched; its window may take a few seconds to appear.",
+    "游戏目前会连到官方服务器。想玩本地服务器，请在下方第 3 步切换。": "The game connects to the official server now. To play on the local server, switch in step 3 below.",
+    "游戏连接到": "The game connects to",
+    "游戏逻辑": "Game logic",
+    "游戏逻辑和登录与连接进程的标准输出。": "Standard output of the game logic and login & connection processes.",
+    "点顶栏「管理后台」：改角色等级/货币/背包、调整每个商店的覆盖价、设置各水域出什么鱼、改钓鱼手感参数、给玩家发邮件、看审计日志。账号是": "Click \"Admin console\" in the top bar to edit character level/currency/inventory, set per-shop override prices, choose which fish each water spawns, tune fishing feel, send mail to players and read the audit log. The account is",
+    "照着做就行": "Just follow these steps",
+    "版本与更新": "Version & updates",
+    "物品目录": "Item catalog",
+    "状态": "Status",
+    "状态未知": "Unknown status",
+    "状态读取中断": "Status read interrupted",
+    "状态连接中断，已保留当前后台页面。": "Status connection lost; the current admin page is kept.",
+    "玩家数据库": "Player database",
+    "现在游戏会连到官方服务器。选「本地服务器」后，重新登录游戏即可连到这台电脑。": "The game connects to the official server now. Choose \"Local server\", then sign in to the game again to connect to this PC.",
+    "登录": "Sign in",
+    "登录与连接": "Login & connection",
+    "登录后才能改玩家数据、保存设置。不登录也能看总览、商店、参数、水域这些页面，玩家管理会拦着。": "Signing in is required to edit player data and save settings. You can still browse dashboard, shop, tunables and waters without signing in; player management stays locked.",
+    "登录失败（HTTP ": "Sign-in failed (HTTP ",
+    "的": "of",
+    "看看更新了什么": "See what changed",
+    "磁盘程序已替换，重启后生效": "The program on disk was replaced; restart to apply it",
+    "稍等几秒，准备好后这里会变成绿色。": "Give it a few seconds; this turns green when ready.",
+    "稍等片刻，状态会自动刷新。": "One moment — the status refreshes automatically.",
+    "等待检查": "Waiting to check",
+    "管理后台": "Admin console",
+    "管理后台准备中": "Admin console is starting",
+    "管理后台没能启动": "The admin console failed to start",
+    "管理后台登录": "Admin console sign-in",
+    "管理后台里可以直接编辑": "It can be edited directly in the admin console",
+    "组件": "Component",
+    "自动重启": "Auto-restart",
+    "自己编译的版本没有构建时间戳，跳过更新检测，不影响使用。": "A self-built version has no build timestamp, so update checks are skipped. This does not affect use.",
+    "获取失败": "Fetch failed",
+    "行 · 内存里保留最近 800 行": "lines · keeps the latest 800 lines in memory",
+    "见 config.yaml": "See config.yaml",
+    "角色存档": "Character saves",
+    "角色数据都在本目录的": "Character data lives in",
+    "让游戏连到本地服务器": "Make the game connect to the local server",
+    "诊断与日志": "Diagnostics & logs",
+    "请先填写 rf4_x64.exe 的完整路径。": "Enter the full path to rf4_x64.exe first.",
+    "读不到": "Unavailable",
+    "读不到当前设置。选一个选项即可，切换后需要重新登录游戏。": "Can't read the current setting. Just pick an option; sign in to the game again after switching.",
+    "读不到进程列表：控制面板和服务器可能都没在跑。": "Can't read the process list: neither the control panel nor the server may be running.",
+    "读取中": "Loading",
+    "读取中…": "Loading…",
+    "读取失败": "Failed to read",
+    "账号": "Account",
+    "账号密码在 config.yaml 的 admin 段": "The account and password are in the admin section of config.yaml",
+    "路径。路径不对就在下面点「更换路径」重新选一次；选对了「开始游戏」按钮才会亮。": ". If it is wrong, click \"Change path\" below and pick it again; only then does the \"Start game\" button light up.",
+    "跳过检测": "Checks skipped",
+    "跳过这个版本": "Skip this version",
+    "运行中": "Running",
+    "运行日志": "Runtime logs",
+    "返回首页": "Back to home",
+    "还差一步：在下方填写游戏位置，就能从这里直接开始游戏。": "One step left: set the game location below and you can start the game from here.",
+    "这个组件还没有输出。": "This component has no output yet.",
+    "这些数字是服务器库的只读统计，每 30 秒随状态一起刷新；要改内容请进管理后台。": "These numbers are read-only stats from the server database, refreshed with the status every 30 seconds; go to the admin console to change anything.",
+    "进程还没起来，稍等几秒。": "The processes are not up yet; give it a few seconds.",
+    "连不上": "Can't connect",
+    "连不上管理后台": "Can't reach the admin console",
+    "连接上本地服务器后会自动打开管理后台。": "The admin console opens automatically once the local server is reachable.",
+    "连接不上": "Not connected",
+    "连接不上本地服务器": "Can't connect to the local server",
+    "连接中断": "Connection lost",
+    "选「本地服务器」后，游戏登录时会连到这台电脑。想回官方服务器玩，切回来并重新登录游戏即可。": "After choosing \"Local server\", game sign-in goes to this PC. To play on the official server again, switch back and sign in to the game once more.",
+    "选「本地服务器」后，游戏登录时会连到这台电脑；想回官方服务器玩，切回来即可。切换后需要重新登录游戏。": "After choosing \"Local server\", game sign-in goes to this PC; to play on the official server again, switch back. Sign in to the game again after switching.",
+    "邮件 / 审计": "Mail / audit",
+    "部分运行": "Partly running",
+    "重启": "Restart",
+    "重启会暂时停止服务，正在游戏中的玩家会掉线。确定重启吗？": "Restarting briefly stops the service and drops players who are in game. Restart anyway?",
+    "重启服务器": "Restart server",
+    "重试": "Retry",
+    "重试中": "Retrying",
+    "钓鱼、背包、任务等玩法都在这里计算": "Fishing, inventory, quests and other gameplay are all computed here",
+    "页面": "Page",
+    "项": "items",
+    "预览版": "preview",
+    "首次启动，正在准备数据": "First launch; preparing data",
+    "首页": "Home",
+    "首页最上面会显示它读到的": "The top of the home page shows the path it read:",
+    "！": "!",
+    "（": " (",
+    "）": ")",
+    "，": ", ",
+    "，复制这个文件就是完整备份；换版本前先备份它。": "in this folder; copying that file is a complete backup. Back it up before switching versions.",
+    "，密码在": ", the password is in",
+    "，把它的完整路径粘贴到这里。只需设置一次。": ", then paste its full path here. You only need to do this once.",
+    "：": ":",
+    "；": "; ",
+    "？": "?"
+  },
+  "ru": {
+    "/admin/ · 本页": "/admin/ · Эта страница",
+    "1 · 先确认「游戏本体路径」": "1 · Сначала проверьте «Путь к игре»",
+    "2 · 点「开始游戏」": "2 · Нажмите «Начать игру»",
+    "3 · 连本地服务器还是官方": "3 · Локальный сервер или официальный",
+    "4 · 管理后台能做什么": "4 · Что умеет панель управления",
+    "5 · 出问题了看哪里": "5 · Куда смотреть при проблемах",
+    "6 · 存档与备份": "6 · Сохранения и резервные копии",
+    "GitHub 发布页": "Страница выпусков GitHub",
+    "RF4 本地服务器": "Локальный сервер RF4",
+    "· 来源：": "· Источник:",
+    "»": "»",
+    "、": ",",
+    "。": ".",
+    "「": "«",
+    "「让游戏连到本地服务器」里选本地，游戏登录时会连到这台电脑；想回官方服就切回官方，然后重新登录游戏。切换只改本机 hosts，不改游戏文件。": "В разделе «Подключение игры к локальному серверу» выберите локальный: при входе игра подключится к этому компьютеру; чтобы вернуться на официальный, переключитесь обратно и войдите в игру заново. Переключение меняет только файл hosts на этом компьютере, файлы игры не затрагиваются.",
+    "」": "»",
+    "」「": "»«",
+    "」没有正常运行。请在组件表中查看对应进程日志。": "» не работает как положено. Посмотрите журнал соответствующего процесса в таблице компонентов.",
+    "一切就绪，可以开始游戏了。已稳定运行": "Всё готово, можно начинать игру. Стабильно работает",
+    "下载（国内加速）": "Скачать (ускоренное зеркало для Китая)",
+    "两个组件都在运行后，再启动游戏本体。「只启动游戏客户端」不会启动或重启服务。": "Запускайте игру, только когда оба компонента работают. «Запустить только игровой клиент» не запускает и не перезапускает сервис.",
+    "从 GitHub 下载": "Скачать с GitHub",
+    "件 · 档案": "шт · Профиль",
+    "你正在使用最新版本。": "У вас последняя версия.",
+    "使用说明": "Инструкция",
+    "例如 D:\\Games\\RF4\\rf4_x64.exe": "например, D:\\Games\\RF4\\rf4_x64.exe",
+    "保存": "Сохранить",
+    "保存失败": "Не удалось сохранить",
+    "修改角色和背包、调整商店价格、设置各水域出什么鱼、给玩家发邮件。": "Изменение персонажа и рюкзака, настройка цен в магазинах, выбор рыбы для каждого водоёма, отправка почты игрокам.",
+    "停止": "Остановить",
+    "停止中": "Останавливается",
+    "停止后正在游戏中的玩家会掉线。确定停止吗？": "После остановки игроки в игре будут отключены. Остановить?",
+    "停止服务器": "Остановить сервер",
+    "先填密码": "Сначала введите пароль",
+    "全部完成": "Всё завершено",
+    "全部运行中": "Всё работает",
+    "准备中": "Подготовка",
+    "分": "мин",
+    "分钟": "мин",
+    "切换失败": "Не удалось переключить",
+    "切换游戏连接失败：": "Не удалось переключить подключение игры:",
+    "刚刚启动": "Только что запущено",
+    "初始化失败": "Не удалось инициализировать",
+    "刷新": "Обновить",
+    "加速下载": "Ускоренное скачивание",
+    "去看诊断": "Открыть диагностику",
+    "发布页（国内加速）": "Страница выпусков (ускоренное зеркало для Китая)",
+    "只启动游戏客户端": "Запустить только игровой клиент",
+    "只看警告和错误": "Только предупреждения и ошибки",
+    "可调参数": "Настраиваемые параметры",
+    "右侧「运行日志」显示所选组件的标准输出。重启服务会让正在游戏的玩家掉线。": "Справа «Журнал работы» показывает стандартный вывод выбранного компонента. Перезапуск сервиса отключит игроков, находящихся в игре.",
+    "后台信息": "Сведения о панели",
+    "后台账号": "Аккаунт панели",
+    "启动": "Запустить",
+    "启动中": "Запускается",
+    "启动后会在后台检查新版本，不影响正常使用。": "После запуска новые версии проверяются в фоне и не мешают работе.",
+    "启动后才能进入游戏。": "Войти в игру можно только после запуска.",
+    "启动器可能已经退出。请重新打开「启动服务器」，再刷新本页面。": "Лаунчер мог закрыться. Снова откройте «Запустить сервер» и обновите эту страницу.",
+    "启动失败": "Не удалось запустить",
+    "启动服务器": "Запустить сервер",
+    "告诉我游戏装在哪里": "Укажите, где установлена игра",
+    "处理游戏登录，把游戏连接转给游戏逻辑": "Обрабатывает вход в игру и передаёт подключение игровой логике",
+    "复制全部": "Копировать всё",
+    "复制失败，请手动选中日志复制。": "Не удалось скопировать. Выделите журнал вручную и скопируйте его.",
+    "复制筛选结果": "Копировать результаты фильтра",
+    "天": "д",
+    "存档初始化完成后会自动打开。": "Откроется автоматически после инициализации сохранения.",
+    "官方下载": "Официальное скачивание",
+    "官方服务器": "Официальный сервер",
+    "密码": "Пароль",
+    "小技巧：在文件夹里按住 Shift 右键点击 rf4_x64.exe，选「复制为路径」。启动时会附带": "Подсказка: в папке зажмите Shift, щёлкните rf4_x64.exe правой кнопкой и выберите «Копировать как путь». При запуске добавляется",
+    "小时": "ч",
+    "已保存游戏位置。": "Расположение игры сохранено.",
+    "已停止": "Остановлен",
+    "已加载": "Загружено",
+    "已崩溃": "Аварийно завершился",
+    "已是最新": "Последняя версия",
+    "已登录": "Вход выполнен",
+    "已设置": "Задано",
+    "已设置好：游戏登录时会连到这台电脑上的服务器。想回官方服务器玩，切回来并重新登录游戏即可。": "Готово: при входе игра подключится к серверу на этом компьютере. Чтобы вернуться на официальный сервер, переключитесь обратно и войдите в игру заново.",
+    "已读取": "Прочитано",
+    "已运行": "Запущен",
+    "已连接": "Подключено",
+    "库未就绪": "База не готова",
+    "开始前确认这三件事": "Перед началом проверьте эти три пункта",
+    "开始游戏": "Начать игру",
+    "异常": "Сбой",
+    "打开管理后台": "Открыть панель управления",
+    "找到游戏安装目录下的": "Найдите в каталоге установки игры",
+    "抢先体验预览版": "Предварительная версия Early Access",
+    "操作": "Действие",
+    "操作失败": "Не удалось выполнить действие",
+    "日志": "Журнал",
+    "日志读取失败": "Не удалось прочитать журнал",
+    "暂无": "Нет",
+    "暂时读不到版本信息。": "Пока не удаётся прочитать информацию о версии.",
+    "暂时连不上更新服务器，显示的是上次检查到的版本。稍后会自动重试。": "Пока не удаётся подключиться к серверу обновлений, показана версия из прошлой проверки. Повтор произойдёт автоматически.",
+    "暂时连不上更新服务器，稍后会自动重试。不影响正常使用。": "Пока не удаётся подключиться к серверу обновлений, повтор произойдёт автоматически. Это не мешает работе.",
+    "更多": "Подробнее",
+    "更新服务已连接。": "Сервис обновлений подключён.",
+    "最新发布": "Последний выпуск",
+    "最新预览版": "Последняя предварительная версия",
+    "最近一次出错：": "Последняя ошибка:",
+    "有新版本": "Доступна новая версия",
+    "有新版本可以下载。": "Доступна новая версия для скачивания.",
+    "有组件异常": "Есть компоненты с ошибкой",
+    "服务器会在后台自动启动，出问题时也会自动重启。": "Сервер запускается автоматически в фоне и сам перезапускается при сбое.",
+    "服务器工作台": "Рабочее место сервера",
+    "服务器已停止": "Сервер остановлен",
+    "服务器操作": "Действия с сервером",
+    "服务器有部分功能没有运行": "Часть функций сервера не работает",
+    "服务器正在启动": "Сервер запускается",
+    "服务器状态": "Состояние сервера",
+    "服务器运行中": "Сервер работает",
+    "服务地址": "Адрес сервиса",
+    "未就绪": "Не готово",
+    "未登录": "Вход не выполнен",
+    "未知": "Неизвестно",
+    "未设置": "Не задано",
+    "未读取": "Не прочитано",
+    "本地服务器": "Локальный сервер",
+    "本地服务器在运行": "Локальный сервер работает",
+    "本地构建": "Локальная сборка",
+    "本项目免费开源，作者未收取任何费用，谨防被骗，五个QQ交流群：379233540、225460820、1128152596、1134665746、1135201674": "Проект бесплатный и открытый, автор не брал за него никакой платы — остерегайтесь мошенников. Пять QQ-групп: 379233540, 225460820, 1128152596, 1134665746, 1135201674",
+    "构建": "Сборка",
+    "构建：": "Сборка:",
+    "查看日志": "Просмотр журнала",
+    "档案 / 物品": "Профиль / Предметы",
+    "检查中": "Проверка",
+    "检查更新失败": "Не удалось проверить обновления",
+    "正在准备": "Идёт подготовка",
+    "正在启动": "Идёт запуск",
+    "正在启动游戏…": "Запуск игры…",
+    "正在导入游戏资料并初始化存档，通常不超过一分钟。": "Идёт импорт игровых данных и инициализация сохранения, обычно это занимает не больше минуты.",
+    "正在检查更新": "Проверка обновлений",
+    "正在读取版本信息…": "Чтение информации о версии…",
+    "正在读取状态…": "Чтение статуса…",
+    "正在读日志…": "Чтение журнала…",
+    "正在读进程列表…": "Чтение списка процессов…",
+    "正在运行": "Работает",
+    "正在连接": "Подключение",
+    "正在连接…": "Подключение…",
+    "正在连接更新服务器…": "Подключение к серверу обновлений…",
+    "正在连接本地服务器…": "Подключение к локальному серверу…",
+    "正在重试…": "Повторная попытка…",
+    "正式版": "Стабильная версия",
+    "没有可复制的日志。": "Нет журнала для копирования.",
+    "没有警告或错误。": "Предупреждений и ошибок нет.",
+    "没能启动游戏：": "Не удалось запустить игру:",
+    "游戏已启动，窗口出现可能需要几秒钟。": "Игра запущена, окно может появиться через несколько секунд.",
+    "游戏目前会连到官方服务器。想玩本地服务器，请在下方第 3 步切换。": "Сейчас игра подключается к официальному серверу. Чтобы играть на локальном сервере, переключитесь в шаге 3 ниже.",
+    "游戏连接到": "Игра подключается к",
+    "游戏逻辑": "Игровая логика",
+    "游戏逻辑和登录与连接进程的标准输出。": "Стандартный вывод процессов игровой логики, а также входа и подключения.",
+    "点顶栏「管理后台」：改角色等级/货币/背包、调整每个商店的覆盖价、设置各水域出什么鱼、改钓鱼手感参数、给玩家发邮件、看审计日志。账号是": "Нажмите «Панель управления» в верхней панели: здесь меняются уровень/валюта/рюкзак персонажа, цена переопределения в каждом магазине, рыба в каждом водоёме и параметры ощущения от рыбалки, здесь же отправляют почту игрокам и смотрят журнал аудита. Аккаунт —",
+    "照着做就行": "Просто повторяйте",
+    "版本与更新": "Версия и обновления",
+    "物品目录": "Каталог предметов",
+    "状态": "Статус",
+    "状态未知": "Статус неизвестен",
+    "状态读取中断": "Чтение статуса прервано",
+    "状态连接中断，已保留当前后台页面。": "Соединение для получения статуса прервано, текущая страница панели сохранена.",
+    "玩家数据库": "База данных игроков",
+    "现在游戏会连到官方服务器。选「本地服务器」后，重新登录游戏即可连到这台电脑。": "Сейчас игра подключается к официальному серверу. Выберите «Локальный сервер» и войдите в игру заново — она подключится к этому компьютеру.",
+    "登录": "Вход",
+    "登录与连接": "Вход и подключение",
+    "登录后才能改玩家数据、保存设置。不登录也能看总览、商店、参数、水域这些页面，玩家管理会拦着。": "Изменять данные игроков и сохранять настройки можно только после входа. Без входа доступны страницы «Обзор», «Магазин», «Параметры» и «Водоёмы», а «Игроки» будут заблокированы.",
+    "登录失败（HTTP ": "Не удалось войти (HTTP ",
+    "的": "из",
+    "看看更新了什么": "Посмотреть, что нового",
+    "磁盘程序已替换，重启后生效": "Файлы на диске заменены, изменения вступят в силу после перезапуска",
+    "稍等几秒，准备好后这里会变成绿色。": "Подождите несколько секунд: когда всё будет готово, здесь станет зелёным.",
+    "稍等片刻，状态会自动刷新。": "Подождите немного, статус обновится автоматически.",
+    "等待检查": "Ожидание проверки",
+    "管理后台": "Панель управления",
+    "管理后台准备中": "Панель управления готовится",
+    "管理后台没能启动": "Панель управления не запустилась",
+    "管理后台登录": "Вход в панель управления",
+    "管理后台里可以直接编辑": "В панели управления можно редактировать напрямую",
+    "组件": "Компонент",
+    "自动重启": "Автоматический перезапуск",
+    "自己编译的版本没有构建时间戳，跳过更新检测，不影响使用。": "У собранной вручную версии нет отметки времени сборки, проверка обновлений пропускается; на работу это не влияет.",
+    "获取失败": "Не удалось получить",
+    "行 · 内存里保留最近 800 行": "строк · в памяти хранятся последние 800 строк",
+    "见 config.yaml": "см. config.yaml",
+    "角色存档": "Сохранение персонажа",
+    "角色数据都在本目录的": "Данные персонажа хранятся в этом каталоге, в файле",
+    "让游戏连到本地服务器": "Подключение игры к локальному серверу",
+    "诊断与日志": "Диагностика и журналы",
+    "请先填写 rf4_x64.exe 的完整路径。": "Сначала укажите полный путь к rf4_x64.exe.",
+    "读不到": "Не удалось прочитать",
+    "读不到当前设置。选一个选项即可，切换后需要重新登录游戏。": "Не удалось прочитать текущие настройки. Достаточно выбрать вариант; после переключения нужно заново войти в игру.",
+    "读不到进程列表：控制面板和服务器可能都没在跑。": "Не удалось прочитать список процессов: панель управления и сервер, возможно, не запущены.",
+    "读取中": "Чтение",
+    "读取中…": "Чтение…",
+    "读取失败": "Не удалось прочитать",
+    "账号": "Аккаунт",
+    "账号密码在 config.yaml 的 admin 段": "Логин и пароль — в разделе admin файла config.yaml",
+    "路径。路径不对就在下面点「更换路径」重新选一次；选对了「开始游戏」按钮才会亮。": "Путь. Если путь неверный, нажмите ниже «Сменить путь» и выберите заново; кнопка «Начать игру» станет доступна только при верном пути.",
+    "跳过检测": "Пропустить проверку",
+    "跳过这个版本": "Пропустить эту версию",
+    "运行中": "Работает",
+    "运行日志": "Журнал работы",
+    "返回首页": "На главную",
+    "还差一步：在下方填写游戏位置，就能从这里直接开始游戏。": "Остался один шаг: укажите ниже расположение игры, и её можно будет запускать прямо отсюда.",
+    "这个组件还没有输出。": "У этого компонента пока нет вывода.",
+    "这些数字是服务器库的只读统计，每 30 秒随状态一起刷新；要改内容请进管理后台。": "Эти числа — статистика только для чтения из базы сервера, она обновляется вместе со статусом каждые 30 секунд; чтобы изменить содержимое, откройте панель управления.",
+    "进程还没起来，稍等几秒。": "Процесс ещё не запущен, подождите несколько секунд.",
+    "连不上": "Нет соединения",
+    "连不上管理后台": "Нет соединения с панелью управления",
+    "连接上本地服务器后会自动打开管理后台。": "После подключения к локальному серверу панель управления откроется автоматически.",
+    "连接不上": "Не удаётся подключиться",
+    "连接不上本地服务器": "Не удаётся подключиться к локальному серверу",
+    "连接中断": "Соединение прервано",
+    "选「本地服务器」后，游戏登录时会连到这台电脑。想回官方服务器玩，切回来并重新登录游戏即可。": "После выбора «Локальный сервер» игра при входе подключится к этому компьютеру. Чтобы вернуться на официальный сервер, переключитесь обратно и войдите в игру заново.",
+    "选「本地服务器」后，游戏登录时会连到这台电脑；想回官方服务器玩，切回来即可。切换后需要重新登录游戏。": "После выбора «Локальный сервер» игра при входе подключится к этому компьютеру; чтобы вернуться на официальный сервер, достаточно переключиться обратно. После переключения нужно заново войти в игру.",
+    "邮件 / 审计": "Почта / Аудит",
+    "部分运行": "Частично работает",
+    "重启": "Перезапустить",
+    "重启会暂时停止服务，正在游戏中的玩家会掉线。确定重启吗？": "Перезапуск временно остановит сервис, игроки в игре будут отключены. Перезапустить?",
+    "重启服务器": "Перезапустить сервер",
+    "重试": "Повторить",
+    "重试中": "Повторная попытка",
+    "钓鱼、背包、任务等玩法都在这里计算": "Рыбалка, рюкзак, задания и другие механики рассчитываются здесь",
+    "页面": "Страница",
+    "项": "шт",
+    "预览版": "Предварительная версия",
+    "首次启动，正在准备数据": "Первый запуск, идёт подготовка данных",
+    "首页": "Главная",
+    "首页最上面会显示它读到的": "В верхней части главной страницы показано прочитанное",
+    "！": "!",
+    "（": "(",
+    "）": ")",
+    "，": ",",
+    "，复制这个文件就是完整备份；换版本前先备份它。": ", копия этого файла и есть полная резервная копия; перед сменой версии сделайте её заранее.",
+    "，密码在": ", пароль — в",
+    "，把它的完整路径粘贴到这里。只需设置一次。": ", вставьте сюда полный путь к нему. Достаточно указать один раз.",
+    "：": ":",
+    "；": ";",
+    "？": "?"
+  }
+};
+  var RULES = [
+    ["^当前版本过旧，建议尽快升级到 (.+)$", {"en": "This version is old; upgrade to {0} soon", "ru": "Эта версия устарела; обновитесь до {0} в ближайшее время"}],
+    ["^新版本 (.+) 可以下载了$", {"en": "Version {0} is now available", "ru": "Доступна версия {0}"}],
+    ["^已复制 (.+?) 行$", {"en": "Copied {0} lines", "ru": "Скопировано строк: {0}"}],
+    ["^已完成 (.+?)/3$", {"en": "{0}/3 done", "ru": "Выполнено {0}/3"}],
+    ["^有新的(.+?)可以下载；当前版本也可以继续使用。$", {"en": "A new {0} is available; you can keep using the current version.", "ru": "Доступен новый {0}; текущую версию можно использовать дальше."}],
+    ["^检查于 (.+)$", {"en": "Checked {0}", "ru": "Проверено: {0}"}],
+    ["^「(.+)」没有正常运行。请在组件表中查看对应进程日志。$", {"en": "Component not running properly: {0}. Check its log in the component table.", "ru": "Компонент работает некорректно: {0}. Проверьте его журнал в таблице компонентов."}],
+    ["^已稳定运行 (.+)$", {"en": "Running stable for {0}", "ru": "Стабильно работает {0}"}],
+    ["^(.+?) 分钟$", {"en": "{0} min", "ru": "{0} мин"}],
+    ["^(.+?) 小时$", {"en": "{0} h", "ru": "{0} ч"}],
+    ["^(.+?) 天$", {"en": "{0} d", "ru": "{0} д"}],
+    ["^(.+?) 项$", {"en": "{0} items", "ru": "{0} шт"}],
+    ["^(.+?) 件 · 档案$", {"en": "{0} items · profiles", "ru": "{0} шт · профилей"}],
+    ["^(.+?) 行 · 内存里保留最近 800 行$", {"en": "{0} lines · keeps the latest 800 lines in memory", "ru": "Строк: {0} · в памяти хранятся последние 800 строк"}],
+    ["^(.+?) 小时 (.+?) 分$", {"en": "{0} h {1} min", "ru": "{0} ч {1} мин"}],
+    ["^(.+?) 天 (.+?) 小时$", {"en": "{0} d {1} h", "ru": "{0} д {1} ч"}],
+    ["^登录失败（HTTP (.+?)）$", {"en": "Sign-in failed (HTTP {0})", "ru": "Не удалось войти (HTTP {0})"}],
+    ["^(.+?)/(.+?) 运行中$", {"en": "{0}/{1} running", "ru": "Работает {0}/{1}"}],
+    ["^最近一次出错：(.+)$", {"en": "Last error: {0}", "ru": "Последняя ошибка: {0}"}, 1],
+    ["^已运行 (.+)$", {"en": "Running for {0}", "ru": "Работает {0}"}],
+    ["^一切就绪，可以开始游戏了。已稳定运行 刚刚启动。$", {"en": "All set: you can start the game. Running stable since just now.", "ru": "Всё готово: можно запускать игру. Стабильная работа началась только что."}],
+    ["^一切就绪，可以开始游戏了。已稳定运行 (.+?) 分 (.+?) 秒。$", {"en": "All set: you can start the game. Running stable for {0} min {1} s.", "ru": "Всё готово: можно запускать игру. Стабильная работа: {0} мин {1} с."}],
+    ["^一切就绪，可以开始游戏了。已稳定运行 (.+?) 分钟。$", {"en": "All set: you can start the game. Running stable for {0} min.", "ru": "Всё готово: можно запускать игру. Стабильная работа: {0} мин."}],
+    ["^一切就绪，可以开始游戏了。已稳定运行 (.+?) 小时 (.+?) 分。$", {"en": "All set: you can start the game. Running stable for {0} h {1} min.", "ru": "Всё готово: можно запускать игру. Стабильная работа: {0} ч {1} мин."}],
+    ["^一切就绪，可以开始游戏了。已稳定运行 (.+?) 天 (.+?) 小时。$", {"en": "All set: you can start the game. Running stable for {0} d {1} h.", "ru": "Всё готово: можно запускать игру. Стабильная работа: {0} д {1} ч."}],
+    ["^一切就绪，可以开始游戏了。已稳定运行 (.+)。$", {"en": "All set: you can start the game. Running stable for {0}.", "ru": "Всё готово: можно запускать игру. Стабильная работа: {0}."}],
+    ["^构建：(.+?) · 来源：(.+)$", {"en": "Build: {0} · Source: {1}", "ru": "Сборка: {0} · Источник: {1}"}],
+    ["^(.+?) · 来源：(.+)$", {"en": "{0} · Source: {1}", "ru": "{0} · Источник: {1}"}],
+    ["^(.+?) 件 · 档案 (.+)$", {"en": "{0} items · profiles {1}", "ru": "{0} шт · профилей: {1}"}],
+    ["^你正在使用最新版本。 检查于 (.+)$", {"en": "You are using the latest version. Checked {0}", "ru": "Установлена последняя версия. Проверено: {0}"}],
+    ["^更新服务已连接。 检查于 (.+)$", {"en": "Update server connected. Checked {0}", "ru": "Сервер обновлений подключён. Проверено: {0}"}],
+    ["^有新的(.+?)可以下载；当前版本也可以继续使用。 检查于 (.+)$", {"en": "A new {0} is available; you can keep using the current version. Checked {1}", "ru": "Доступен новый {0}; текущую версию можно использовать дальше. Проверено: {1}"}]
+  ];
+  var lang = CHAIN.indexOf(window.RF4_LANG) >= 0 ? window.RF4_LANG : "zh";
+  if (lang === "zh") {
+    window.__rf4Tr = function (s) { return s; };
+    return;
+  }
+  // 当前语言往后的回退链（含 zh 原文的最后兜底）。
+  var use = CHAIN.slice(CHAIN.indexOf(lang));
+  function pick(s) {
+    for (var i = 0; i < use.length; i++) {
+      var d = MAPS[use[i]];
+      if (d && Object.prototype.hasOwnProperty.call(d, s)) { return d[s]; }
+    }
+    return undefined;
+  }
+  function pickRule(r) {
+    var tpls = r[1];
+    for (var i = 0; i < use.length; i++) {
+      if (tpls[use[i]]) { return tpls[use[i]]; }
+    }
+    return null;
+  }
+  var compiled = RULES.map(function (r) { return [new RegExp(r[0]), pickRule(r), r[2]]; })
+    .filter(function (r) { return !!r[1]; });
+  var PUNCT = { "。": ".", "、": ", ", "，": ", ", "：": ": ", "；": "; ", "！": "!", "？": "?", "（": " (", "）": ")", "「": '"', "」": '"' };
+
+  function fill(tpl, m) {
+    return tpl.replace(/\{(\d+)\}/g, function (all, i) {
+      var v = m[Number(i) + 1];
+      return v === undefined ? all : v;
+    });
+  }
+  var CJKRE = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+  var KEYS_BY_LEN = {};
+  for (var li = 0; li < use.length; li++) {
+    var dd = MAPS[use[li]] || {};
+    for (var kk in dd) {
+      if (Object.prototype.hasOwnProperty.call(dd, kk) && !Object.prototype.hasOwnProperty.call(KEYS_BY_LEN, kk)) {
+        KEYS_BY_LEN[kk] = dd[kk];
+      }
+    }
+  }
+  var KEYS = Object.keys(KEYS_BY_LEN).sort(function (a, b) { return b.length - a.length; });
+  // 并列短语（「游戏逻辑」「登录与连接」）等整句里夹的 UI 片段：整条命中之后再补翻一遍，
+  // 免得一句里残留中文。只对「已经被判为 UI 文案」的字符串生效，不碰日志正文与玩家数据。
+  function polysh(s) {
+    if (!CJKRE.test(s)) { return s; }
+    for (var i = 0; i < KEYS.length; i++) {
+      var k = KEYS[i];
+      if (k.length > 1 && s.indexOf(k) >= 0) { s = s.split(k).join(KEYS_BY_LEN[k]); }
+    }
+    return s.split("」「").join(", ").split("「").join("").split("」").join("");
+  }
+  function tr(s) {
+    if (!s) { return s; }
+    var t = String(s), trimmed = t.trim();
+    if (!trimmed) { return s; }
+    var hit = pick(trimmed);
+    if (hit !== undefined) {
+      return polysh(t.replace(trimmed, function () { return hit; }));
+    }
+    for (var i = 0; i < compiled.length; i++) {
+      var m = compiled[i][0].exec(trimmed);
+      if (m) {
+        var out = t.replace(trimmed, function () { return fill(compiled[i][1], m); });
+        // r[2] = 捕获组是服务端原文：只翻前缀，正文逐字保留，不二次 polysh。
+        return compiled[i][2] ? out : polysh(out);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(PUNCT, trimmed)) {
+      return t.replace(trimmed, function () { return PUNCT[trimmed]; });
+    }
+    return s;
+  }
+  window.__rf4Tr = tr;
+
+  var SKIP = { SCRIPT: 1, STYLE: 1, TEXTAREA: 1, CODE: 1, PRE: 1 };
+  var ATTRS = ["title", "placeholder", "aria-label", "alt"];
+  function walk(root) {
+    if (!root || !document.createTreeWalker) { return; }
+    var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (n) {
+        if (!n.nodeValue || !n.nodeValue.trim()) { return NodeFilter.FILTER_REJECT; }
+        var p = n.parentElement;
+        if (!p || SKIP[p.tagName]) { return NodeFilter.FILTER_REJECT; }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    var nodes = [];
+    while (w.nextNode()) { nodes.push(w.currentNode); }
+    for (var i = 0; i < nodes.length; i++) {
+      var next = tr(nodes[i].nodeValue);
+      if (next !== nodes[i].nodeValue) { nodes[i].nodeValue = next; }
+    }
+    if (root.querySelectorAll) {
+      var els = root.querySelectorAll("*");
+      for (var j = 0; j < els.length; j++) {
+        for (var a = 0; a < ATTRS.length; a++) {
+          if (els[j].hasAttribute(ATTRS[a])) {
+            var cur = els[j].getAttribute(ATTRS[a]), nx = tr(cur);
+            if (nx !== cur) { els[j].setAttribute(ATTRS[a], nx); }
+          }
+        }
+      }
+    }
+  }
+  function kick() {
+    walk(document.body);
+    if (document.title) { document.title = tr(document.title); }
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", kick);
+  } else {
+    kick();
+  }
+  if (typeof MutationObserver === "function") {
+    var queued = false;
+    var obs = new MutationObserver(function () {
+      if (queued) { return; }
+      queued = true;
+      requestAnimationFrame(function () { queued = false; walk(document.body); });
+    });
+    obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+    window.__rf4PanelLangObserver = obs;
+  }
+})();
+</script>
+<!--RF4-I18N-END-->
 <script>
 const NAMES = ["gameserver","gateway"];
 const SERVICE_LABELS = {gameserver:"游戏逻辑", gateway:"登录与连接"};
 const SERVICE_DESC = {gameserver:"钓鱼、背包、任务等玩法都在这里计算", gateway:"处理游戏登录，把游戏连接转给游戏逻辑"};
-const logState = {};
-let logsReady = false;
 let lastStatus = null;
 let gamePathDirty = false;
-let activeLog = NAMES[0];
 let currentView = viewFromHash();
 
 const ICONS = {
@@ -391,14 +1318,13 @@ const ICONS = {
 
 function viewFromHash(){
   if(location.hash === "#admin") return "admin";
-  if(location.hash === "#diag" || location.hash === "#logs") return "diag";
   return "control";
 }
 
 function showView(name, updateHash=true){
-  if(!["admin","diag"].includes(name)) name = "control";
+  if(!["admin"].includes(name)) name = "control";
   currentView = name;
-  for(const v of ["control","admin","diag"]){
+  for(const v of ["control","admin"]){
     document.getElementById("view-"+v).classList.toggle("on", v === name);
     const tab = document.getElementById("tab-"+v);
     tab.classList.toggle("on", v === name);
@@ -408,9 +1334,9 @@ function showView(name, updateHash=true){
     const hash = "#" + name;
     if(location.hash !== hash) history.replaceState(null, "", hash);
   }
+  document.body.classList.toggle("in-admin", name === "admin");
   closeMenu();
   syncAdminFrame();
-  if(name === "diag" && lastStatus) NAMES.forEach(pullLogs);
 }
 
 async function refresh(){
@@ -420,9 +1346,9 @@ async function refresh(){
     const st = await r.json();
     lastStatus = st;
     renderStatus(st);
-    if(!logsReady){ renderLogs(); logsReady = true; }
-    if(currentView === "diag") for(const n of NAMES) pullLogs(n);
     syncAdminFrame();
+    refreshInfo();
+    if(currentView === "control") refreshHomeLogs();
   }catch(e){
     lastStatus = null;
     renderOffline();
@@ -456,11 +1382,224 @@ function renderStatus(st){
   renderGameConfig(st);
   renderHosts(st);
   renderHero(st);
-  renderServices(st);
   renderSteps(st);
+  renderWorkbench(st);
   const err = document.getElementById("lastError");
-  if(st.last_error){ err.hidden = false; err.innerHTML = '<span class="grow"></span><button class="btn ghost sm" onclick="showView(\'diag\')">查看日志</button>'; err.querySelector(".grow").textContent = "最近一次出错：" + st.last_error; }
+  if(st.last_error){ err.hidden = false; err.querySelector(".grow").textContent = "最近一次出错：" + st.last_error; }
   else err.hidden = true;
+}
+
+let lastOverview = null;
+
+function appRowsHTML(){
+  const o = lastOverview;
+  if(!o) return "";
+  const rows = [
+    ["管理后台", "/admin/ · 本页", lastStatus?.admin_ready ? "运行中" : "未就绪", lastStatus?.admin_ready ? "ok" : "warn"],
+    ["玩家数据库", "角色存档", o.ready ? "已连接" : "未就绪", o.ready ? "ok" : "warn"],
+    ["可调参数", o.ready ? (o.tunables ?? "未知") + " 项" : "—", o.ready ? "已加载" : "未就绪", o.ready ? "ok" : "warn"],
+    ["物品目录", o.ready ? (o.items ?? "未知") + " 件 · 档案 " + (o.players ?? "未知") : "—", o.ready ? "已加载" : "未就绪", o.ready ? "ok" : "warn"],
+  ];
+  return rows.map(r => '<tr><td><b>' + esc(r[0]) + '</b><div class="mono">' + esc(r[1]) + '</div></td>' +
+    '<td><span class="pill ' + r[3] + '">' + esc(r[2]) + '</span></td>' +
+    '<td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>').join("");
+}
+
+function renderWorkbench(st){
+  lastStatus = st;
+  const body = document.getElementById("wkBody");
+  const sum = document.getElementById("wkSummary");
+  if(!body || !sum) return;
+  const procs = (st && st.procs) || [];
+  if(!st){
+    sum.className = "pill bad"; sum.textContent = "连不上";
+    body.innerHTML = '<tr><td colspan="5" class="muted">读不到进程列表：控制面板和服务器可能都没在跑。</td></tr>';
+    delete body.dataset.rendered;
+    return;
+  }
+  if(!procs.length){
+    sum.className = "pill warn"; sum.textContent = "准备中";
+    body.innerHTML = '<tr><td colspan="5" class="muted">进程还没起来，稍等几秒。</td></tr>';
+    delete body.dataset.rendered;
+    return;
+  }
+  const ok = procs.filter(p => p.state === "running").length;
+  sum.className = "pill " + (ok === procs.length ? "ok" : ok ? "warn" : "bad");
+  sum.textContent = ok === procs.length ? "全部运行中" : ok + "/" + procs.length + " 运行中";
+  const text = {running:"运行中", starting:"启动中", backoff:"重试中", stopping:"停止中", stopped:"已停止", failed:"已崩溃"};
+  const tone = {running:"ok", starting:"busy", backoff:"warn", stopping:"busy", stopped:"idle", failed:"bad"};
+  const focused = body.contains(document.activeElement) && document.activeElement.dataset.op;
+  const html = procs.map(p => {
+    const label = SERVICE_LABELS[p.name] || p.name;
+    const running = p.state === "running";
+    const sub = p.name + (p.pid ? " · pid " + p.pid : "");
+    const action = running ? 'restart' : 'start';
+    const ops = NAMES.includes(p.name) ? '<span class="ops">' +
+      `<button class="btn ghost sm" data-op="${p.name}-${action}" onclick="act('${action}','${p.name}')">${running ? '重启' : '启动'}</button>` +
+      (running ? `<button class="btn ghost sm" data-op="${p.name}-stop" onclick="act('stop','${p.name}')">停止</button>` : '') +
+      `<button class="btn ghost sm" data-op="${p.name}-log" onclick="openProcessLog('${p.name}')">日志</button></span>` : '';
+    const build = running ? '<div class="mono" title="' + esc(p.running_build?.source) + '">构建：' + esc(buildText(p)) + '</div>' : '';
+    const changed = p.exe_changed ? '<span class="pill warn">磁盘程序已替换，重启后生效</span>' : '';
+    return '<tr><td><b>' + esc(label) + '</b><div class="mono">' + esc(sub) + '</div>' + build + changed + '</td>' +
+      '<td><span class="pill ' + (tone[p.state] || "idle") + '">' + esc(text[p.state] || '状态未知') + '</span></td>' +
+      '<td class="num">' + (running ? esc(humanUptime(p.uptime_s)) : '—') + '</td>' +
+      '<td class="num">' + esc(String(p.restarts || 0)) + '</td>' +
+      '<td class="num">' + ops + '</td></tr>';
+  }).join("") + appRowsHTML();
+  if(body.dataset.rendered !== html){
+    body.innerHTML = html; body.dataset.rendered = html;
+    if(focused) body.querySelector(`[data-op="${focused}"]`)?.focus({preventScroll:true});
+  }
+}
+
+let logName = "gameserver";
+let homeLogLines = [];
+// 每个组件同一时刻只发一个日志请求；慢请求不被后续轮询作废，只有切换组件时才丢弃旧组件的结果。
+const logInFlight = new Set();
+
+function selectLog(name){
+  if(logName !== name){homeLogLines = [];document.getElementById('logs').textContent='正在读日志…';}
+  logName = name;
+  document.getElementById('logCopyStatus').textContent='';
+  for(const tab of document.querySelectorAll('.log-bar [role=tab]')){
+    const active = tab.id === (name === 'gateway' ? 'logTabGateway' : 'logTabGameserver');
+    tab.classList.toggle('on',active);tab.setAttribute('aria-selected',String(active));
+  }
+  refreshHomeLogs(true);
+}
+
+function parseHomeLog(line){
+  let str = String(line);
+  let t = "", lv = "", msg = str;
+  const tm = str.match(/^(\d{2}:\d{2}:\d{2})/);
+  if(tm){ t = tm[1]; str = str.slice(tm[1].length).trim(); }
+  const lm = str.match(/\blevel=([A-Z]+)\b/);
+  if(lm) lv = (lm[1] === "WARNING" ? "WARN" : lm[1]);
+  const mm = str.match(/\bmsg=(.*)$/);
+  if(mm) msg = mm[1];
+  else {
+    msg = str.replace(/^\[[^\]]+\]\s*/, "").replace(/\btime=\S+/, "").replace(/\blevel=\w+/, "").trim() || str;
+  }
+  msg = msg.replace(/^"(.*)"$/s, "$1").trim();
+  return { t: t, lv: lv, m: msg };
+}
+
+function shownLines(){
+  return document.getElementById('logOnlyBad').checked ? homeLogLines.filter(line=>['WARN','ERROR'].includes(parseHomeLog(line).lv)) : homeLogLines;
+}
+function renderHomeLogs(){
+  const box = document.getElementById("logs");
+  if(!box) return;
+  const top = box.scrollTop, follow = box.scrollHeight - box.clientHeight - top < 3;
+  const rows = shownLines().map(parseHomeLog);
+  if(!rows.length){
+    box.innerHTML = '<div class="ln"><span class="m">' + (homeLogLines.length ? "没有警告或错误。" : "这个组件还没有输出。") + '</span></div>';
+    return;
+  }
+  // 内存里每个组件保留最近 800 行（internal/supervisor/supervisor.go: ringLines = 800），
+  // 这里不再二次截断，直接画满，行数由上面的 pill 标出来。
+  box.innerHTML = rows.map((r) =>
+    '<div class="ln ' + esc(r.lv) + '"><span class="t">' + esc(r.t) + '</span><span class="lv">' + esc(r.lv) + '</span><span class="m">' + esc(r.m) + '</span></div>').join("");
+  box.scrollTop = follow ? box.scrollHeight : top;
+}
+
+async function refreshHomeLogs(force){
+  if(!document.getElementById("logs")) return;
+  if(currentView !== "control" && !force) return;
+  const hint = document.getElementById("logHint");
+  const name = logName;
+  if(logInFlight.has(name)) return;
+  logInFlight.add(name);
+  try{
+    const r = await fetch("/api/logs?name=" + encodeURIComponent(name) + "&since=0", {cache: "no-store"});
+    if(!r.ok) throw Error('日志读取失败');
+    const j = await r.json();
+    if(name !== logName) return;
+    homeLogLines = j.lines || [];
+    renderHomeLogs();
+    if(hint){ hint.className = "pill ok"; hint.textContent = homeLogLines.length + " 行 · 内存里保留最近 800 行"; }
+  }catch(e){
+    if(name !== logName) return;
+    if(hint){ hint.className = "pill bad"; hint.textContent = "读不到"; }
+  }finally{
+    logInFlight.delete(name);
+  }
+}
+
+async function copyHomeLogs(all){
+  const lines = all ? homeLogLines : shownLines();
+  const status = document.getElementById('logCopyStatus');
+  if(!lines.length){status.textContent='没有可复制的日志。';return;}
+  try{await navigator.clipboard.writeText(lines.join('\n'));status.textContent=`已复制 ${lines.length} 行`;}
+  catch{status.textContent='复制失败，请手动选中日志复制。';}
+}
+
+// 登录状态与 /admin/ 共用同一个 localStorage key（同源 9500）。
+function adminTokenState(){
+  try { return localStorage.getItem("rf4_admin_token") || ""; } catch(e) { return ""; }
+}
+function paintAdminLogin(on){
+  const el = document.getElementById("adState");
+  const hint = document.getElementById("adHint");
+  if(!el) return;
+  el.textContent = on ? "已登录" : "未登录";
+  el.className = on ? "pill ok" : "pill";
+  if(hint){ hint.className = "muted"; hint.textContent = on ? "管理后台里可以直接编辑" : "账号密码在 config.yaml 的 admin 段"; }
+}
+async function adminLogin(){
+  const u = document.getElementById("adUser");
+  const p = document.getElementById("adPass");
+  const hint = document.getElementById("adHint");
+  if(!p || !p.value){ if(hint){ hint.className = "muted bad"; hint.textContent = "先填密码"; } return; }
+  const btn = document.getElementById("adLogin");
+  if(btn) btn.disabled = true;
+  try{
+    const r = await fetch("/admin/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: (u && u.value || "").trim(), password: p.value }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if(!r.ok || !d.token){
+      if(hint){ hint.className = "muted bad"; hint.textContent = (d && d.error) || ("登录失败（HTTP " + r.status + "）"); }
+      return;
+    }
+    try { localStorage.setItem("rf4_admin_token", d.token); } catch(e) {}
+    if(p) p.value = "";
+    paintAdminLogin(true);
+    // iframe 里的后台是登录之前就加载的，令牌换成新的时候要让它重新读一遍。
+    const frame = document.getElementById("adminFrame");
+    if(frame && frame.dataset.loaded === "1"){
+      try{ frame.contentWindow.location.reload(); }catch(e){}
+    }
+  }catch(e){
+    if(hint){ hint.className = "muted bad"; hint.textContent = "连不上管理后台"; }
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+async function refreshInfo(){
+  const hint = document.getElementById("infoHint");
+  try{
+    const r = await fetch("/api/overview", {cache:"no-store"});
+    if(!r.ok) throw Error('读取失败');
+    const j = await r.json();
+    lastOverview = j;
+    if(typeof renderWorkbench === "function") renderWorkbench(lastStatus);
+    document.getElementById("infoUser").textContent = j.admin_user || "admin";
+    document.getElementById("infoHost").textContent = j.host || "127.0.0.1:9500";
+    if(j.ready){
+      document.getElementById("infoTunables").textContent = (j.tunables || 0) + " 项";
+      document.getElementById("infoCounts").textContent = (j.players || 0) + " / " + (j.items || 0);
+      document.getElementById("infoCounts2").textContent = (j.mails || 0) + " / " + (j.audits || 0);
+      hint.className = "pill ok"; hint.textContent = "已读取";
+    }else{
+      hint.className = "pill warn"; hint.textContent = "库未就绪";
+    }
+  }catch(e){
+    lastOverview=null;renderWorkbench(lastStatus);
+    if(hint){ hint.className = "pill bad"; hint.textContent = "读不到"; }
+  }
 }
 
 function renderHero(st){
@@ -498,7 +1637,7 @@ function renderHero(st){
   }else if(s.key === "failed" || s.key === "partial"){
     const bad = s.procs.filter(p => p.state !== "running").map(p => SERVICE_LABELS[p.name] || p.name);
     title.textContent = "服务器有部分功能没有运行";
-    text.textContent = "「" + bad.join("」「") + "」没有正常运行。可以先试试重启；如果反复出现，请到「诊断」查看日志。";
+    text.textContent = "「" + bad.join("」「") + "」没有正常运行。请在组件表中查看对应进程日志。";
     primary.textContent = "重启服务器"; primary.dataset.mode = "restart"; primary.disabled = false;
   }else{
     title.textContent = "连接不上本地服务器";
@@ -538,46 +1677,11 @@ function renderSteps(st){
   document.getElementById("stepsSummary").textContent = st ? (done === 3 ? "全部完成" : `已完成 ${done}/3`) : "状态读取中断";
 }
 
-function renderServices(st){
-  const tbody = document.getElementById("cards");
-  if (!st) { tbody.innerHTML = '<tr><td colspan="5" class="muted">连接中断，暂时无法读取服务状态。</td></tr>'; return; }
-  const procs = st.procs || [];
-  if(!procs.length){
-    tbody.innerHTML = '<tr><td colspan="5" class="muted">首次启动，正在导入数据库和游戏资料，请稍候…</td></tr>';
-    return;
-  }
-  const rows = procs.map(p => {
-    const [label, tone] = procLabel(p.state);
-    return `<tr><td class="svc-name"><b>${SERVICE_LABELS[p.name] || p.name}</b><code>${p.name}</code>
-        <div class="build" title="进程自报的构建版本">版本 ${esc(buildText(p))}${p.pid ? " · PID " + p.pid : ""}</div>
-        ${p.exe_changed ? `<div class="svc-warn">磁盘上的程序文件已更新，重启这个组件后才会用上新版本。</div>` : ""}</td>
-      <td><span class="pill ${tone}">${label}</span></td>
-      <td class="svc-meta hide-sm">${p.state === "running" ? humanUptime(p.uptime_s) : "—"}</td>
-      <td class="svc-meta hide-sm">${p.restarts || 0} 次</td>
-      <td><div class="svc-ops">${opsButtons(p.name, p.state)}</div></td></tr>`;
-  });
-  tbody.innerHTML = rows.join("");
-}
-
-function procLabel(state){
-  return {running:["运行中","ok"], starting:["启动中","warn"], backoff:["等待重启","warn"], stopped:["已停止","idle"], failed:["失败","bad"]}[state] || [state || "未知","idle"];
-}
-
-function opsButtons(name, state){
-  const running = state === "running" || state === "starting" || state === "backoff";
-  return running
-    ? `<button class="btn ghost sm" onclick="act('restart','${name}')">重启</button><button class="btn ghost sm danger" onclick="act('stop','${name}')">停止</button>`
-    : `<button class="btn sm" onclick="act('start','${name}')">启动</button>`;
-}
-
-function openAdmin(page){
-  const frame = document.getElementById("adminFrame");
-  showView("admin");
-  if(page && frame.dataset.loaded === "1"){
-    try{ frame.contentWindow.location.hash = "#" + page; }catch(e){}
-  }else if(page){
-    frame.dataset.page = page;
-  }
+function openProcessLog(name){
+  const procs=lastStatus?.procs || [];
+  name=name || NAMES.find(n=>lastStatus?.last_error?.includes(n)) || procs.find(p=>NAMES.includes(p.name)&&p.state!=='running')?.name || logName;
+  showView('control');selectLog(name);
+  const tab=document.getElementById(name==='gateway'?'logTabGateway':'logTabGameserver');tab.focus();tab.scrollIntoView({block:'center'});
 }
 
 // buildText 渲染子进程通过 /metrics 自报的构建身份。
@@ -585,9 +1689,7 @@ function openAdmin(page){
 // 不能反过来显示成「版本正常」。
 function buildText(p){
   const b = p.running_build;
-  if(!b || !b.version) return "未知";
-  const src = b.source && b.source !== "unknown" ? " · " + shortSource(b.source) : "";
-  return b.version + src;
+  return (b?.version || '未知') + ' · 来源：' + (b?.source && b.source !== 'unknown' ? shortSource(b.source) : '未知');
 }
 
 // shortSource 把检出目录压成最后两段，避免面板被长路径撑破。
@@ -650,6 +1752,12 @@ function renderVersionCard(st){
       noteText = u ? "你正在使用最新版本。" : "更新服务已连接。";
     }
     if(health.checked_at) noteText += ` 检查于 ${formatVersionTime(health.checked_at)}`;
+  }else if(health && String(health.error || "").includes("BuildTs")){
+    // 源码直编的本地构建没有 BuildTs，更新检测会直接跳过，不该显示成失败。
+    mode = "waiting";
+    label = "本地构建";
+    noteText = "自己编译的版本没有构建时间戳，跳过更新检测，不影响使用。";
+    latestEl.textContent = "跳过检测";
   }else if(health && health.error){
     mode = "error";
     label = "检查更新失败";
@@ -772,7 +1880,6 @@ function renderOffline(){
   renderHosts(null);
   renderHero(null);
   renderVersionCard(null);
-  renderServices(null);
   renderSteps(null);
   syncAdminFrame();
 }
@@ -849,6 +1956,8 @@ async function saveGamePath(silent=false){
 async function launchGame(){
   const btn = document.getElementById("heroPrimary");
   btn.disabled = true;
+  if(btn.dataset.busy === '1')return;
+  document.getElementById('clientOnly').disabled = true;
   btn.dataset.busy = "1";
   btn.textContent = "正在启动游戏…";
   try{
@@ -864,6 +1973,7 @@ async function launchGame(){
     setGameNotice("没能启动游戏：" + (e.message || String(e)), "bad");
   }finally{
     btn.dataset.busy = "";
+    document.getElementById('clientOnly').disabled = false;
     if(lastStatus) renderHero(lastStatus);
   }
 }
@@ -876,6 +1986,9 @@ function syncAdminFrame(){
   const text = document.getElementById("gateText");
   const start = document.getElementById("gateStart");
   const ready = !!(lastStatus && lastStatus.admin_ready);
+  const interrupted = !lastStatus && frame.dataset.loaded === '1';
+  document.getElementById('frameNotice').hidden = !interrupted;
+  if(interrupted) return;
   if(ready){
     gate.classList.add("hidden");
     frame.classList.add("on");
@@ -896,7 +2009,7 @@ function syncAdminFrame(){
   if(!lastStatus){
     title.textContent = "正在连接";
     text.textContent = "连接上本地服务器后会自动打开管理后台。";
-    start.disabled = true;
+    start.disabled = false;
     return;
   }
   if(lastStatus.admin_error){
@@ -907,7 +2020,7 @@ function syncAdminFrame(){
   }
   title.textContent = "管理后台准备中";
   text.textContent = "存档初始化完成后会自动打开。";
-  start.disabled = true;
+  start.disabled = false;
 }
 
 async function retryAdmin(){
@@ -915,83 +2028,17 @@ async function retryAdmin(){
   btn.disabled = true;
   btn.textContent = "正在重试…";
   try{
-    const r = await fetch("/api/admin/retry", {method:"POST"});
-    if(!r.ok) throw new Error(await readAPIError(r, "初始化失败"));
+    if(lastStatus?.admin_error){
+      const r = await fetch("/api/admin/retry", {method:"POST"});
+      if(!r.ok) throw new Error(await readAPIError(r, "初始化失败"));
+    }
     await refresh();
   }catch(e){
     document.getElementById("gateText").textContent = e.message || String(e);
   }finally{
     btn.textContent = "重试";
-    syncAdminFrame();
+    btn.disabled = false;
   }
-}
-
-// ---- 日志：结构化显示 slog 文本行 ----
-function renderLogs(){
-  document.getElementById("logTabs").innerHTML = NAMES.map(n =>
-    `<button data-log="${n}" class="${n === activeLog ? "on" : ""}" onclick="selectLog('${n}')">${SERVICE_LABELS[n]}</button>`).join("");
-  document.getElementById("logs").innerHTML = NAMES.map(n =>
-    `<div class="log ${n === activeLog ? "on" : ""}" id="log-${n}" data-raw=""><div class="log-empty">还没有日志</div></div>`).join("");
-  NAMES.forEach(n => { logState[n] = {next:0, raw:[], el:document.getElementById("log-"+n)}; });
-  applyLogFilter();
-}
-
-function selectLog(name){
-  activeLog = name;
-  document.querySelectorAll("#logTabs button").forEach(b => b.classList.toggle("on", b.dataset.log === name));
-  document.querySelectorAll(".log").forEach(el => el.classList.toggle("on", el.id === "log-" + name));
-  const el = logState[name] && logState[name].el;
-  if(el) el.scrollTop = el.scrollHeight;
-}
-
-function applyLogFilter(){
-  const only = document.getElementById("onlyIssues").checked;
-  document.querySelectorAll(".log").forEach(el => el.classList.toggle("only-issues", only));
-}
-
-// 行格式：「HH:MM:SS time=... level=INFO msg="..." k=v」或「HH:MM:SS [name] 文本」
-function parseLogLine(line){
-  const m = /^(\d\d:\d\d:\d\d)\s+(.*)$/.exec(line);
-  let time = "", rest = line;
-  if(m){ time = m[1]; rest = m[2]; }
-  const lv = /(?:^|\s)level=(\w+)/.exec(rest);
-  if(!lv) return {time, level:"", msg:rest.replace(/^\[\w+\]\s*/, ""), kv:""};
-  const level = lv[1].toUpperCase();
-  const msgM = /(?:^|\s)msg=("(?:[^"\\]|\\.)*"|\S+)/.exec(rest);
-  let msg = msgM ? msgM[1] : "";
-  if(msg.startsWith('"')){ try{ msg = JSON.parse(msg); }catch(e){ msg = msg.slice(1,-1); } }
-  let kv = rest;
-  for(const cut of [/(?:^|\s)time=\S+/, /(?:^|\s)level=\w+/, /(?:^|\s)msg=("(?:[^"\\]|\\.)*"|\S+)/]) kv = kv.replace(cut, "");
-  return {time, level, msg, kv:kv.trim()};
-}
-
-function logLineHTML(line){
-  const p = parseLogLine(line);
-  const lv = p.level === "WARNING" ? "WARN" : p.level;
-  return `<div class="ln ${lv}"><span class="t">${esc(p.time)}</span><span class="lv ${lv}">${esc(lv)}</span><span class="m">${esc(p.msg)}${p.kv ? ` <span class="kv">${esc(p.kv)}</span>` : ""}</span></div>`;
-}
-
-async function pullLogs(name){
-  const slot = logState[name];
-  if(!slot) return;
-  try{
-    const r = await (await fetch(`/api/logs?name=${name}&since=${slot.next}`, {cache:"no-store"})).json();
-    if(r.lines && r.lines.length){
-      const el = slot.el;
-      const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-      slot.raw = slot.raw.concat(r.lines).slice(-400);
-      el.innerHTML = slot.raw.map(logLineHTML).join("");
-      if(atBottom || slot.next === 0) el.scrollTop = el.scrollHeight;
-    }
-    slot.next = r.next || slot.next;
-  }catch(e){}
-}
-
-async function copyLog(){
-  const slot = logState[activeLog];
-  const text = slot ? slot.raw.join("\n") : "";
-  try{ await navigator.clipboard.writeText(text); setGameNotice("", ""); toastLite("已复制 " + SERVICE_LABELS[activeLog] + " 的日志"); }
-  catch(e){ toastLite("复制失败，请手动选择日志文字复制"); }
 }
 
 function toastLite(text){
@@ -1019,7 +2066,8 @@ document.addEventListener("click", closeMenu);
 
 async function act(action, name){
   closeMenu();
-  if(action === "stop" && name === "" && !confirm("停止服务器后，正在游戏中的玩家会掉线。确定停止吗？")) return;
+  if(action === "stop" && !confirm("停止后正在游戏中的玩家会掉线。确定停止吗？")) return;
+  if(action === 'restart' && !confirm('重启会暂时停止服务，正在游戏中的玩家会掉线。确定重启吗？')) return;
   try{
     const r = await fetch(`/api/${action}?name=${encodeURIComponent(name)}`, {method:"POST"});
     if(!r.ok) throw new Error(await readAPIError(r, "操作失败"));
@@ -1031,6 +2079,7 @@ async function act(action, name){
 
 window.addEventListener("hashchange", () => showView(viewFromHash(), false));
 showView(currentView, false);
+paintAdminLogin(!!adminTokenState());
 refresh();
 setInterval(refresh, 2000);
 </script>

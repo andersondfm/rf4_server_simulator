@@ -716,13 +716,13 @@ func bumpCreatedTicks(fields []proto.Field, wireClass string) {
 }
 
 // saveItemFields 写回字段数组并提高版本戳；其余物品列保持不变。
-func (s *Server) saveItemFields(ctx context.Context, row *store.Item, fields []proto.Field) {
+func (s *Server) saveItemFields(ctx context.Context, row *store.Item, fields []proto.Field) error {
 	bumpCreatedTicks(fields, row.WireClass)
 	fj, err := FieldsToJSON(fields)
 	if err != nil {
-		return
+		return err
 	}
-	_ = s.DB.UpdateItemFields(ctx, row.GUID, fj, row.Qty, row.Durability, row.Workmanship, row.RigGUID)
+	return s.DB.UpdateItemFields(ctx, row.GUID, fj, row.Qty, row.Durability, row.Workmanship, row.RigGUID)
 }
 
 // BackfillRigProjections 以竿实例的 f5/f3/f4 为真源，重建全部 rig_component 派生行。
@@ -1594,12 +1594,20 @@ func (s *Server) rigSetTarget(ctx context.Context, parentGUID string, slot int64
 	// 基本吸引成分与钓钩吸引成分互相顶掉正是这样发生的。
 	count := 0
 	used := map[int64]bool{}
-	for key := range comps {
+	for key, comp := range comps {
 		if rigCompCategory(key) != slot {
 			continue
 		}
-		count++
 		used[rigCompOrdinal(key)] = true
+		// 1000+ 是钩位子槽命名空间（倒钓臂展开的 1002/1006/1010 等），
+		// 模板只声明 300/325/326 三个普通拟饵族槽，子槽不占这份额度。
+		// 把它们计入 count 会让 count 恒大于 limit，普通索引全部落到
+		// 「替换 ordinal=0」分支：装亮片/吸引成分时后一件顶掉前一件
+		// （2026-11-22 22:53 实机：325 → 300 → 326 → 300 全部写 ordinal=0）。
+		if hookSlotIndexNamespace(slot, comp.Extra) {
+			continue
+		}
+		count++
 	}
 	freeOrdinal := func() int64 {
 		for ord := int64(0); ; ord++ {
@@ -2786,6 +2794,53 @@ func guidOrZero(h string) string {
 	return h
 }
 
+// prepareCastRodLocked 在同一把竿锁内保留旧档钓深、校正钓组，再取最终的鱼层输入。
+// 17/12 也持此锁写 f5。尖梢更新的 4/22 必须由调用方在解锁后推送。
+func (s *Server) prepareCastRodLocked(ctx *Ctx, st *FishState, gear string) (row *store.Item, tipRepaired bool, err error) {
+	dbCtx := ctx.Sess.pushCtx()
+	row, err = s.DB.GetItemByGUID(dbCtx, gear)
+	if err != nil || row == nil || row.Durability <= 0 {
+		return row, false, err
+	}
+	if category, ok := s.itemCategoryOf(dbCtx, row); row.UID != ctx.Sess.Userid || !ok || category != gearCatRod {
+		st.RigType = s.rigTypeOfItem(dbCtx, row)
+		return row, false, nil
+	}
+	if st.DepthCM > 0 && floatRigTypes[s.defaultRigTypeForRod(dbCtx, row.ItemID)] {
+		if depth, ok := storedRodDepth(row); ok && depth == 0 {
+			// 旧库只有每竿快照保存过钓深，ensureRig 创建默认 f5 前先补回。
+			if !s.rodRigSetDepthRow(dbCtx, row, st.DepthCM) {
+				ctx.Log.Warn("旧档钓深未能写回竿实例", "竿", shortGUID(gear))
+			}
+		}
+	}
+	tipRepaired = s.ensureRig(dbCtx, ctx.Sess.Userid, gear)
+	row, err = s.DB.GetItemByGUID(dbCtx, gear)
+	if err != nil || row == nil {
+		return row, tipRepaired, err
+	}
+	st.RigType = s.rigTypeOfItem(dbCtx, row)
+	if floatRigTypes[st.RigType] {
+		if depth, ok := storedRodDepth(row); ok {
+			if depth > 0 {
+				st.DepthCM = depth
+			} else if st.DepthCM <= 0 {
+				st.DepthCM = defaultRigDepthCM
+			}
+		}
+	}
+	return row, tipRepaired, nil
+}
+
+func storedRodDepth(row *store.Item) (int64, bool) {
+	fields, err := FieldsFromJSON(row.FieldsJSON)
+	idx := fieldIdxByCS(row.WireClass, csRigObject)
+	if err != nil || idx < 0 || idx >= len(fields) {
+		return 0, false
+	}
+	return rigDepthOf(fields[idx].Val, 0), true
+}
+
 // hRodTake 处理 17/7，将指定竿拿到手上并返回 158 手持上下文。
 // 请求参数是竿 GUID。会话中的 gear_guid 必须同步更新，后续 14/1、14/2 依赖它。
 func hRodTake(ctx *Ctx) ([]byte, bool) {
@@ -2846,20 +2901,18 @@ func hRodTake(ctx *Ctx) ([]byte, bool) {
 		}
 		return nil, false
 	}
-	// 同步建档和尖梢收敛；新竿的尖梢补齐后立即推送完整竿树。
-	if srv.ensureRig(ctx.Sess.pushCtx(), ctx.Sess.Userid, gear) {
-		ctx.Sess.Push4_22Full()
-	}
-	// 每次换竿都读取该竿的钓组，不能沿用上一根竿的浮钓/路亚类型。
-	row, err = srv.DB.GetItemByGUID(ctx.Sess.pushCtx(), gear)
+	// 先读取本竿的钓深，再补旧竿的默认钓组，避免丢失旧快照上的设置。
+	st.mu.Lock()
+	row, tipRepaired, err := srv.prepareCastRodLocked(ctx, st, gear)
+	depthCM, rigType = st.DepthCM, st.RigType
+	st.mu.Unlock()
 	if err != nil || row == nil {
 		ctx.ReplyFailure("System.IO.IOException", "鱼竿状态未能读取，请重试")
 		return nil, true
 	}
-	rigType = srv.rigTypeOfItem(ctx.Sess.pushCtx(), row)
-	st.mu.Lock()
-	st.RigType = rigType
-	st.mu.Unlock()
+	if tipRepaired {
+		ctx.Sess.Push4_22Full()
+	}
 	body := castReady158(ctx, gear, depthCM, rigType)
 	if body == nil {
 		return nil, false
@@ -2907,6 +2960,16 @@ func hRodSetComp(ctx *Ctx) ([]byte, bool) {
 	}
 	srv.queueSplitSourceRefresh(ctx, res)
 	srv.queueReleasedStackRefresh(ctx, res.Released)
+	// 17/2 是通用的“装到竿上”路径，渔轮也能走这里。装轮后同样要补推
+	// 竿树：800 f1 不重建竿建模，换轮后客户端仍按旧轮建模（理由见
+	// hReelSetComp）。
+	if res != nil && !res.Rejected && res.MountedGUID != "" {
+		if row, gerr := srv.DB.GetItemByGUID(cctx, res.MountedGUID); gerr == nil && row != nil {
+			if cat, ok := srv.itemCategoryOf(cctx, row); ok && cat == catReel {
+				srv.pushRodModelRefresh(ctx, parentGUID)
+			}
+		}
+	}
 	return body, true
 }
 
@@ -3123,7 +3186,7 @@ func hLureSetComp(ctx *Ctx) ([]byte, bool) {
 // hLureRemoveComp 处理 15/2：[容器, 父 GUID, 槽位品类, 物品 GUID, int]。
 // 槽位品类取第二个整数；返回全量快照。
 func hLureRemoveComp(ctx *Ctx) ([]byte, bool) {
-	return hRigRemoveCompFamily(ctx)
+	return hRigRemoveCompFamily(ctx, false)
 }
 
 // hReelSetComp 处理 16/1：[容器, 父 GUID, 容器, 物品 GUID]，不带槽位。
@@ -3145,16 +3208,25 @@ func hReelSetComp(ctx *Ctx) ([]byte, bool) {
 	}
 	srv.queueSplitSourceRefresh(ctx, res)
 	srv.queueReleasedStackRefresh(ctx, res.Released)
+	// 全量快照把竿树放进 f0 新增段，客户端不据此重建竿建模：电轮换成
+	// 普通轮后客户端仍停在电动模式，必须收起再取竿（17/7 重建 158）才
+	// 清掉（实机：其它轮换电轮实时生效，反向不生效）。与 17/3 拆轮同因
+	// 同修法（见 hRodRemoveComp），回包后补推版本戳更大的 4/22 竿树。
+	if res != nil && !res.Rejected && res.MountedGUID != "" {
+		srv.pushRodModelRefresh(ctx, guids[0])
+	}
 	return body, true
 }
 
 // hReelRemoveComp 处理 16/2：[容器, 父 GUID, 槽位品类, 物品 GUID]。
 func hReelRemoveComp(ctx *Ctx) ([]byte, bool) {
-	return hRigRemoveCompFamily(ctx)
+	return hRigRemoveCompFamily(ctx, true)
 }
 
 // hRigRemoveCompFamily 供 15/2 和 16/2 共用，读取第二个整数作为槽位品类。
-func hRigRemoveCompFamily(ctx *Ctx) ([]byte, bool) {
+// refreshRodModel 为 true 时（16/2 拆轮）回包后补推竿树：客户端竿建模
+// 不随 800 快照重建，拆轮后模型把轮留在竿上（见 hRodRemoveComp）。
+func hRigRemoveCompFamily(ctx *Ctx, refreshRodModel bool) ([]byte, bool) {
 	srv := ctx.Sess.Srv
 	if !srv.requireDB(ctx) {
 		return nil, false
@@ -3180,6 +3252,11 @@ func hRigRemoveCompFamily(ctx *Ctx) ([]byte, bool) {
 	}
 	cctx := ctx.Sess.pushCtx()
 	res := srv.rigRemoveComponentInstance(cctx, ctx.Sess.Userid, guids[0], slot, itemGUID, extra)
+	// 16/2 拆轮：快照只更新物品数据，竿建模不重建，模型会把轮留在竿上。
+	// 真实拆下一件后补推 4/22 竿树（17/3 同因同修法）。
+	if refreshRodModel && res != nil {
+		srv.pushRodModelRefresh(ctx, guids[0])
+	}
 	// 拟饵拆钩走三段增量（与 17/3 同构）：f1=拟饵+退回钩树刷新详情面板
 	// 与背包；f0=出厂钩退包的新物品；f2 为空（退回不删除）。全量快照的
 	// 同 guid f0 段不刷新客户端；对正展示中的拟饵发 4/21 移除则会把
