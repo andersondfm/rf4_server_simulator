@@ -4,7 +4,9 @@ package gameserver
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"sort"
@@ -47,9 +49,13 @@ type Server struct {
 	dispatch *Dispatch
 	DB       *store.DB // 可空：模板兜底降级（生产由 cmd 装配）
 
-	mu       sync.Mutex
-	sessions map[uint64]*Session // 网关 sid -> 会话
-	byToken  map[string]*Session // 活跃会话（重连接管）
+	locationMu sync.Mutex // Serializes membership transitions; never held during socket or DB teardown.
+	mu         sync.Mutex
+	sessions   map[uint64]*Session // 网关 sid -> 会话
+	byToken    map[string]*Session // 活跃会话（重连接管）
+
+	revokedMu     sync.Mutex
+	revokedTokens map[string]revokedGatewayToken
 
 	callMu  sync.Mutex
 	callSeq map[string]uint64 // token -> 已分配的最大推送 call_id
@@ -92,11 +98,30 @@ type Server struct {
 	// rf4FishTotal 保存每条鱼在 rf4records_catch 里的有效纪录总数，
 	// 与 rf4ShareCache 同锁同 TTL，用于判断证据量是否足够做判鱼筛选。
 	rf4FishTotal map[string]float64
+	// rf4LureTypeShare 保存每条鱼对每类拟饵（LureType）的官方渔获占比，
+	// 0~100。单品饵证据不足时用它回答「这类饵这条鱼吃不吃」，
+	// 与 rf4ShareCache 同锁同 TTL。
+	rf4LureTypeShare map[string]map[int64]float64
 
 	// 区域固定鱼种名册缓存（后台可写，TTL 30 秒对齐 tunables 热更节奏）
 	fishZoneMu    sync.RWMutex
 	fishZoneCache map[string][]store.FishZone
 	fishZoneAt    time.Time
+
+	// 生态编辑器缓存：手涂权重、活跃度快照与 companion 饵证据表。
+	fishPaintMu       sync.RWMutex
+	fishPaintCache    map[string]map[string]store.FishPaint
+	fishPaintAt       time.Time
+	fishActiveMu      sync.RWMutex
+	fishActiveCache   map[string]map[string]store.FishActiveZone
+	fishActiveEpoch   int64
+	fishActiveAt      time.Time
+	fishBoostMu       sync.RWMutex
+	fishBoostCache    map[string]map[string]store.FishActiveBoost
+	fishBoostAt       time.Time
+	baitFirstMu       sync.RWMutex
+	baitFirstEvidence map[string][]baitFirstEvidenceRow
+	baitFirstLoaded   bool
 
 	// 饵效控速：名册级食性聚合缓存（statLoc -> 拟饵/天然饵食性最大权重），
 	// 每条目独立 30 秒 TTL（对齐 tunables 热更节奏）；reload/invalidate 时
@@ -192,9 +217,14 @@ func (s *Server) Serve(ln net.Listener) error {
 	cleanupStop := make(chan struct{})
 	cleanupDone := make(chan struct{})
 	go s.runDrinkUseReceiptCleanup(cleanupStop, cleanupDone)
+	biteWatchdogStop := make(chan struct{})
+	biteWatchdogDone := make(chan struct{})
+	go s.runBiteWatchdog(biteWatchdogStop, biteWatchdogDone)
 	defer func() {
 		close(cleanupStop)
 		<-cleanupDone
+		close(biteWatchdogStop)
+		<-biteWatchdogDone
 	}()
 	for {
 		nc, err := ln.Accept()
@@ -271,11 +301,24 @@ func (s *Server) openSession(c *tunnel.Conn, sid uint64, payload []byte) {
 	if userid <= 0 {
 		userid = useridFromToken(op.Token)
 	}
+	if reason, revoked := s.revokedGatewayTokenReason(op.Token); revoked {
+		if err := c.WriteRecord(tunnel.TypeClose, sid, []byte(reason)); err != nil {
+			s.log.Warn("拒绝迟到会话失败", "sid", sid, "reason", reason, "err", err)
+		} else {
+			s.log.Info("拒绝迟到会话：凭据已吊销", "sid", sid, "uid", userid, "reason", reason)
+		}
+		return
+	}
 	sess := newSession(s, sid, op.Token, userid, c)
 
 	// 同 token 重连时替换原会话。原会话不能在持有 s.mu 时关闭，
 	// 因为 Close 会经 removeSession 再次获取该锁；先更新映射，再在锁外关闭。
+	s.locationMu.Lock()
 	s.mu.Lock()
+	if old := s.byToken[op.Token]; old != nil && locationKnown(old) {
+		ch := sessChannel(old)
+		sess.SetState("channel", map[string]any{"name": ch.Name, "region": ch.Region, "users": ch.Users, "private": ch.Private})
+	}
 	var superseded *Session
 	if old, ok := s.byToken[op.Token]; ok && old != nil {
 		s.log.Info("同 token 旧会话被接管", "old_sid", old.ID, "new_sid", sid)
@@ -285,25 +328,50 @@ func (s *Server) openSession(c *tunnel.Conn, sid uint64, payload []byte) {
 	s.sessions[sid] = sess
 	s.byToken[op.Token] = sess
 	s.mu.Unlock()
+	s.locationMu.Unlock()
 	gsSessionsActive.Add(1)
 	if superseded != nil {
 		superseded.Close("superseded")
 	}
 
 	sess.log.Info("会话开启", "reconnect", op.Reconnect, "client_ip", op.ClientIP)
-	go s.CheckBanned(sess)
+	// 同步校验封禁：必须在发 0/1 引导包和启保活之前拦截，否则客户端收到 0/1 后
+	// 会停留在「载入个人资料」且无法被主服本地 Close 踢出。
+	if s.CheckBanned(sess) {
+		return
+	}
 
 	// 仅新连接发送 boot 0/1；重连沿用既有流程。
 	// 世界时钟保活必须对新连接和重连都启动：否则重连会话在约 10 秒
 	// 无下行数据后会被客户端判定断线，形成"重连-断开"循环。
 	if !op.Reconnect {
-		// 新玩家初始化（档案/starter 物品/快捷栏）
-		if err := s.EnsurePlayer(context.Background(), userid); err != nil {
+		// 新玩家初始化（档案/starter 物品/快捷栏）。删除后重新登录拿到的是新 token，
+		// 走的是新连接分支，旧 uid 的进程内状态同样要清掉。
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if s.DB != nil {
+			if _, perr := s.DB.GetProfile(ctx, userid); errors.Is(perr, sql.ErrNoRows) {
+				s.clearPlayerRuntimeState(userid)
+			}
+		}
+		if err := s.EnsurePlayer(ctx, userid); err != nil {
 			sess.log.Warn("玩家初始化失败", "err", err)
 		}
+		cancel()
 		s.recoverCompletedCatchOnLogin(sess)
 		sess.Push(0, 1, proto.Args524())
 	} else {
+		// 兜底：后台删除档案后，若仍有旧 token 以「重连」接入，按新玩家初始化，
+		// 保证重新登录一定生成新档案；旧 uid 的进程内状态一并清掉。
+		if s.DB != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			if _, perr := s.DB.GetProfile(ctx, userid); errors.Is(perr, sql.ErrNoRows) {
+				s.clearPlayerRuntimeState(userid)
+				if err := s.EnsurePlayer(ctx, userid); err != nil {
+					sess.log.Warn("重连玩家初始化失败", "err", err)
+				}
+			}
+			cancel()
+		}
 		s.recoverCompletedCatchOnLogin(sess)
 	}
 	sess.startKeepalive()
@@ -319,15 +387,35 @@ func (s *Server) byID(sid uint64) *Session {
 // removeSession 移除会话注册。
 func (s *Server) removeSession(sess *Session) {
 	s.gearMenuClear(sess.Userid) // 二级菜单状态只在会话内有效，断线即回一级
+	s.locationMu.Lock()
+	defer s.locationMu.Unlock()
+	level := s.currentLevel(sess.Userid)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.sessions[sess.ID] == sess {
 		delete(s.sessions, sess.ID)
 	}
 	if s.byToken[sess.Token] == sess {
 		delete(s.byToken, sess.Token)
 	}
+	s.mu.Unlock()
+	if locationKnown(sess) {
+		s.notifyLocationMember(sess.Userid, level, sessChannel(sess).Name, false)
+	}
 	gsSessionsActive.Add(-1)
+}
+
+// clearPlayerRuntimeState 清理只存在于进程内的 per-uid 状态。
+// 删除档案后必须调用：本机固定 UID / IP 映射玩家重登会复用 uid，
+// 旧的钓竿状态和地图缓存不能留给新档案；重连建号兜底前也调用一次。
+func (s *Server) clearPlayerRuntimeState(uid int64) {
+	s.gearMenuClear(uid)
+	s.fishMu.Lock()
+	delete(s.fishStates, uid)
+	delete(s.heldFishingRods, uid)
+	s.fishMu.Unlock()
+	s.levelMu.Lock()
+	delete(s.levelMap, uid)
+	s.levelMu.Unlock()
 }
 
 // CloseAll 关闭全部会话。

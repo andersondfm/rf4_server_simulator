@@ -70,9 +70,26 @@ type Gateway struct {
 	BiteDelayScale    float64 `yaml:"bite_delay_scale"`       // 咬钩延迟倍率
 	BiteDelayFixed    float64 `yaml:"bite_delay_fixed"`       // 固定咬钩延迟秒（>0 时忽略分布）
 	KeepaliveInterval float64 `yaml:"keepalive_interval_sec"` // 2/2 世界时钟推送间隔（秒）
+
+	// ---- 一键加入 EXE ----
+	// JoinConfigKeyFile 是一键加入运行时配置的 Ed25519 签名私钥（PKCS#8 PEM）。
+	// 它与 HTTPS 证书彼此独立：轮换证书不需要重发客户端，私钥泄露等于攻击者能改玩家连哪台服务器。
+	JoinConfigKeyFile string `yaml:"join_config_key_file"`
+	// LoginAccount / LoginPassword 是配置单账号模式下允许登录的账号（兼容旧部署）。
+	// 注册账号（gw_account）命中时优先按账号表校验，不会回落到这一组配置值。
+	LoginAccount  string `yaml:"login_account"`
+	LoginPassword string `yaml:"login_password"`
+	// PortalAddr 是可选的个人中心独立 HTTP 监听（如 :8080）；留空则只走 HTTPS。
+	PortalAddr string `yaml:"portal_addr"`
+	// PresenceUpstream 是 /presence 反代的上游观测地址；空则用 127.0.0.1:9502。
+	PresenceUpstream string `yaml:"presence_upstream"`
+	// PlayerRegisterEnabled 允许玩家通过 /api/register 自助注册。
+	// 默认关闭：账号由管理员在后台创建，玩家不可自助注册（本次产品要求）。
+	PlayerRegisterEnabled bool `yaml:"player_register_enabled"`
 }
 
 type Game struct {
+	Region        string  `yaml:"-"`      // Derived from Gateway.Region; not a separate configuration option.
 	Tunnel        Tunnel  `yaml:"tunnel"` // 与 Gateway.Tunnel 相同配置
 	ObsAddr       string  `yaml:"obs_addr"`
 	DefaultUserid int64   `yaml:"default_userid"` // 单账号模式下使用的固定 userid
@@ -141,6 +158,11 @@ func (a Admin) ListenAllInterfaces() bool {
 // WeakWarnings 列出管理端仍在用默认凭据或默认签名密钥的项，供各进程启动时告警。
 // 返回空切片表示没有发现问题；文案直接给出配置项名，便于照着改。
 func (a Admin) WeakWarnings() []string {
+	return a.WeakWarningsForLanguage("zh")
+}
+
+// WeakWarningsForLanguage translates panel warnings without changing credential checks.
+func (a Admin) WeakWarningsForLanguage(language string) []string {
 	// 告警必须按实际会写入 admin_user 的凭据判断：用户名为空时
 	// EffectiveCredentials 会整体回退到 admin/admin123，此时即使配置里写了
 	// 自定义密码，实际生效的仍是弱口令。
@@ -148,16 +170,16 @@ func (a Admin) WeakWarnings() []string {
 	out := []string{}
 	switch {
 	case strings.TrimSpace(password) == "":
-		out = append(out, "管理后台密码为空：请设置 config.yaml 的 admin.password 或环境变量 RF4_ADMIN_PASSWORD")
+		out = append(out, warningCatalog.Text(language, "admin.password_empty"))
 	case password == DefaultAdminPassword:
 		if strings.TrimSpace(a.Username) == "" {
-			out = append(out, "管理后台用户名 "+username+" 来自缺省回退，实际使用默认密码 "+DefaultAdminPassword+"：请设置 config.yaml 的 admin.username 和 admin.password，开放到局域网前必须替换")
+			out = append(out, fmt.Sprintf(warningCatalog.Text(language, "admin.credentials_fallback"), username, DefaultAdminPassword))
 		} else {
-			out = append(out, "管理后台仍使用默认密码 "+DefaultAdminPassword+"：请修改 config.yaml 的 admin.password 或环境变量 RF4_ADMIN_PASSWORD，开放到局域网前必须替换")
+			out = append(out, fmt.Sprintf(warningCatalog.Text(language, "admin.password_default"), DefaultAdminPassword))
 		}
 	}
 	if strings.TrimSpace(a.JWTSecret) == "" || a.JWTSecret == DefaultAdminJWTSecret {
-		out = append(out, "管理后台 JWT 签名密钥仍为默认值：请修改 config.yaml 的 admin.jwt_secret 或环境变量 RF4_ADMIN_JWT_SECRET，否则知道默认值的人可以自行签发管理令牌")
+		out = append(out, warningCatalog.Text(language, "admin.jwt_default"))
 	}
 	return out
 }
@@ -182,6 +204,7 @@ func Load(path string) (*Config, error) {
 		}
 	}
 	cfg.applyEnvOverrides()
+	cfg.Game.Region = cfg.Gateway.Region
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -214,6 +237,9 @@ func defaults() *Config {
 			ObsAddr:               ":9501",
 			TokenTTL:              365,
 			UseridStart:           1000001,
+			JoinConfigKeyFile:     "certs/join-config.key",
+			LoginAccount:          "player",
+			LoginPassword:         "player123",
 			BiteProbability:       1.0,
 			BiteDelayScale:        1.0,
 			BiteDelayFixed:        0,
@@ -273,9 +299,16 @@ func (c *Config) applyEnvOverrides() {
 	envStr("RF4_GATEWAY_LOGIN_COMPAT_ADDR", &c.Gateway.LoginCompatAddr)
 	envStr("RF4_GATEWAY_REALTIME_ADDR", &c.Gateway.RealtimeAddr)
 	envStr("RF4_GATEWAY_ADVERTISE_HOST", &c.Gateway.AdvertiseHost)
+	envStr("RF4_GATEWAY_REGION", &c.Gateway.Region)
 	envStr("RF4_GATEWAY_CERT", &c.Gateway.CertFile)
 	envStr("RF4_GATEWAY_KEY", &c.Gateway.KeyFile)
 	envStr("RF4_GATEWAY_USERID_MAP_FILE", &c.Gateway.UseridMapFile)
+	envStr("RF4_GATEWAY_JOIN_CONFIG_KEY", &c.Gateway.JoinConfigKeyFile)
+	envStr("RF4_GATEWAY_LOGIN_ACCOUNT", &c.Gateway.LoginAccount)
+	envStr("RF4_GATEWAY_LOGIN_PASSWORD", &c.Gateway.LoginPassword)
+	envStr("RF4_GATEWAY_PORTAL_ADDR", &c.Gateway.PortalAddr)
+	envStr("RF4_GATEWAY_PRESENCE_UPSTREAM", &c.Gateway.PresenceUpstream)
+	envBool("RF4_GATEWAY_PLAYER_REGISTER", &c.Gateway.PlayerRegisterEnabled)
 	envStr("RF4_TUNNEL_ADDR", &c.Gateway.Tunnel.Addr)
 	envStr("RF4_TUNNEL_PSK", &c.Gateway.Tunnel.PSK)
 	envStr("RF4_GAME_TUNNEL_PSK", &c.Game.Tunnel.PSK)
@@ -307,6 +340,30 @@ var ErrMaxConns = errors.New("gateway.max_conns 超出允许范围")
 func (c *Config) validate() error {
 	if c.SQLite.Path == "" {
 		return fmt.Errorf("sqlite.path 未配置")
+	}
+	if err := CheckLocalOrLANHost("gateway.advertise_host", c.Gateway.AdvertiseHost); err != nil {
+		return err
+	}
+	if err := CheckListenBindHost("gateway.login_addr", c.Gateway.LoginAddr); err != nil {
+		return err
+	}
+	if err := CheckListenBindHost("gateway.realtime_addr", c.Gateway.RealtimeAddr); err != nil {
+		return err
+	}
+	if strings.TrimSpace(c.Gateway.LoginCompatAddr) != "" {
+		if err := CheckListenBindHost("gateway.login_compat_addr", c.Gateway.LoginCompatAddr); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(c.Gateway.PortalAddr) != "" {
+		if err := CheckListenBindHost("gateway.portal_addr", c.Gateway.PortalAddr); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(c.Admin.HTTPAddr) != "" {
+		if err := CheckListenBindHost("admin.http_addr", c.Admin.HTTPAddr); err != nil {
+			return err
+		}
 	}
 	if c.Gateway.AdvertisePort == 0 {
 		return fmt.Errorf("gateway.advertise_port 未配置")

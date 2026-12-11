@@ -56,6 +56,11 @@ const (
 	catFloat = 28 // 浮漂（沉底族无此槽）
 )
 
+const (
+	rigTypeBottomMarker = int64(23)
+	bobberTypeMarker    = int64(5)
+)
+
 // defaultRigDepthCM 是 153.f4 的默认钓棚深度，单位为厘米。
 const defaultRigDepthCM = 100
 
@@ -64,6 +69,10 @@ const (
 	rigTypeLure = int64(5)
 	rigNameLure = "rig_Lure"
 )
+
+// rigTypeSimpleJig 是 SimpleJig 钓组（rig_SimpleJig）。任务文案里的「Jig Rig」
+// 与 5007.Idx9 只给 {6} 的规则都指它，区别于泛称的「one of the Jigging Rigs」。
+const rigTypeSimpleJig = int64(6)
 
 // categorySlotField 标记使用专用字段而不是 f5 组件的品类。
 var categorySlotField = map[int64]string{
@@ -652,7 +661,7 @@ func rigCompObj(slot int64, c rigComp) *proto.Value {
 }
 
 // sortedRigCompItems 按规范索引升序排列组件，并过滤不应进入 f5 的品类。
-// 钓线和渔轮使用专用字段；沉底钓组不保留浮漂组件。
+// 钓线和渔轮使用专用字段；没有浮漂槽的钓组不保留浮漂组件。
 func sortedRigCompItems(comps map[int64]rigComp, rigType int64) []*proto.Value {
 	keys := make([]int64, 0, len(comps))
 	for k := range comps {
@@ -680,7 +689,7 @@ func sortedRigCompItems(comps map[int64]rigComp, rigType int64) []*proto.Value {
 		if _, special := categorySlotField[cat]; special {
 			continue
 		}
-		if bottomRigTypes[rigType] && cat == catFloat {
+		if rigType != 0 && cat == catFloat && len(slotIndicesFor(rigType, catFloat)) == 0 {
 			continue
 		}
 		c := comps[k]
@@ -688,6 +697,27 @@ func sortedRigCompItems(comps map[int64]rigComp, rigType int64) []*proto.Value {
 		out = append(out, rigCompObj(cat, c))
 	}
 	return out
+}
+
+// bobberFitsRig 区分普通浮漂（1..4）与测漂（Marker=5）。
+// 测漂只属于 BottomMarker 钓组，普通浮漂不进入该钓组。
+func (s *Server) bobberFitsRig(ctx context.Context, rigType int64, row *store.Item) bool {
+	if rigType <= 0 {
+		return true
+	}
+	def, err := s.itemDefForRow(ctx, row)
+	if err != nil || def == nil {
+		return true
+	}
+	bobberType := itemDefInt(def, "fopbhlmkcpe")
+	if bobberType <= 0 || len(slotIndicesFor(rigType, catFloat)) == 0 {
+		return true
+	}
+	isMarker := bobberType == bobberTypeMarker
+	if rigType == rigTypeBottomMarker {
+		return isMarker
+	}
+	return !isMarker
 }
 
 // buildRig153 构造 153 钓组对象。
@@ -1311,6 +1341,17 @@ func (s *Server) rigSetComponent(ctx context.Context, uid int64, parentGUID stri
 	}
 	if slot <= 0 && hasCat {
 		slot = itemCat // 槽位 = 物品品类（17/2 请求无槽位，见模块头注）
+	}
+	if hasCat && itemCat == catFloat {
+		if prow, perr := s.DB.GetItemByGUID(ctx, parentGUID); perr == nil && prow != nil {
+			rigType := s.rigTypeOfItem(ctx, prow)
+			if !s.bobberFitsRig(ctx, rigType, it) {
+				s.log.Warn("装配被拒：浮漂类型与钓组不匹配", "item", shortGUID(itemGUID),
+					"rig_type", rigType)
+				res.Rejected = true
+				return res
+			}
+		}
 	}
 
 	// 显式槽位与物品品类不同时执行 fits_slot 校验；不兼容则不写库。

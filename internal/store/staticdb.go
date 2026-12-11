@@ -56,11 +56,20 @@ func OpenWithStatic(path, staticPath string) (*DB, error) {
 	return openDatabase(path, staticPath)
 }
 
+// dsnPathEscaper 转义会改变 SQLite `file:` URI 语义的字符：`#` 是片段分隔符、
+// `?` 是查询参数起点，`%` 必须先转义。不转义时 `file:<path>` 会打开截断后的
+// 另一个库文件（测试临时目录名里就可能出现 `#`，导致迁移重放或数据写错位置）。
+var dsnPathEscaper = strings.NewReplacer("%", "%25", "#", "%23", "?", "%3F")
+
 func openDatabase(path, staticPath string) (*DB, error) {
 	if err := ensureDatabaseDir(path); err != nil {
 		return nil, err
 	}
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(OFF)", path)
+	// temp_store(MEMORY)：语句日志、排序溢出、TEMP 视图都留在内存，不依赖系统 %TEMP%。
+	// 实机事故：%TEMP% 不可写（或被安全软件拦截 etilqs_* 临时文件）时，seed 的
+	// INSERT ... SELECT 复制 item_catalog 报 "unable to open database file (14)"。
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(OFF)&_pragma=temp_store(MEMORY)",
+		dsnPathEscaper.Replace(path))
 	base, err := sqlite.NewConnector(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("创建 SQLite 连接器 %s: %w", path, err)

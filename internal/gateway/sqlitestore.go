@@ -30,11 +30,14 @@ func (s *SQLiteStore) SaveToken(ctx context.Context, token string, info TokenInf
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.SQL.ExecContext(ctx, `
-		INSERT INTO gw_token(token, info_json, expires) VALUES(?,?,?)
-		ON CONFLICT (token) DO UPDATE SET info_json=?, expires=?`,
-		token, string(b), time.Now().Add(ttl).Unix(),
-		string(b), time.Now().Add(ttl).Unix())
+	var saved int
+	err = s.DB.SQL.QueryRowContext(ctx, `
+		INSERT INTO gw_token(token, info_json, expires)
+		SELECT ?,?,?
+		WHERE NOT EXISTS(SELECT 1 FROM profile WHERE uid=? AND COALESCE(banned,0)!=0)
+		ON CONFLICT (token) DO UPDATE SET info_json=excluded.info_json, expires=excluded.expires
+		RETURNING 1`,
+		token, string(b), time.Now().Add(ttl).Unix(), info.Userid).Scan(&saved)
 	return err
 }
 
@@ -51,7 +54,7 @@ func (s *SQLiteStore) LookupToken(ctx context.Context, token string) (TokenInfo,
 		}
 		return TokenInfo{}, false, err
 	}
-	return decodeTokenInfo(infoJSON, expiresF)
+	return s.verifyActiveToken(ctx, infoJSON, expiresF)
 }
 
 // lookupByPrefix 前缀匹配（token 以 logintoken 开头）。
@@ -82,7 +85,22 @@ func (s *SQLiteStore) lookupByLiteralPrefix(ctx context.Context, prefix string) 
 		// 读库真出错必须报出去：realtime 靠 err 区分「查询异常」与「未登记」。
 		return TokenInfo{}, false, err
 	}
-	return decodeTokenInfo(infoJSON, expiresF)
+	return s.verifyActiveToken(ctx, infoJSON, expiresF)
+}
+
+func (s *SQLiteStore) verifyActiveToken(ctx context.Context, infoJSON string, expires float64) (TokenInfo, bool, error) {
+	info, ok, err := decodeTokenInfo(infoJSON, expires)
+	if err != nil || !ok {
+		return info, ok, err
+	}
+	banned, err := s.DB.IsBanned(ctx, info.Userid)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return TokenInfo{}, false, err
+	}
+	if banned {
+		return TokenInfo{}, false, nil
+	}
+	return info, true, nil
 }
 
 // hasTokenWildcard 报告凭据里是否含 LIKE 通配符 % _ 或转义符 \。
@@ -110,10 +128,14 @@ func (s *SQLiteStore) SaveHandoff(ctx context.Context, token string, h Handoff, 
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.SQL.ExecContext(ctx, `
-		INSERT INTO gw_handoff(token, state_json, saved_at) VALUES(?,?,?)
-		ON CONFLICT (token) DO UPDATE SET state_json=?, saved_at=?`,
-		token, string(b), h.SavedAt, string(b), h.SavedAt)
+	var saved int
+	err = s.DB.SQL.QueryRowContext(ctx, `
+		INSERT INTO gw_handoff(token, state_json, saved_at)
+		SELECT ?,?,?
+		WHERE NOT EXISTS(SELECT 1 FROM profile WHERE uid=? AND COALESCE(banned,0)!=0)
+		ON CONFLICT (token) DO UPDATE SET state_json=excluded.state_json, saved_at=excluded.saved_at
+		RETURNING 1`,
+		token, string(b), h.SavedAt, h.Userid).Scan(&saved)
 	return err
 }
 
@@ -140,6 +162,25 @@ func (s *SQLiteStore) LoadHandoff(ctx context.Context, token string) (*Handoff, 
 func (s *SQLiteStore) DeleteHandoff(ctx context.Context, token string) error {
 	_, err := s.DB.SQL.ExecContext(ctx, `DELETE FROM gw_handoff WHERE token=?`, token)
 	return err
+}
+
+// DeleteToken 撤销单个 token；不存在也视为成功（幂等）。
+func (s *SQLiteStore) DeleteToken(ctx context.Context, token string) error {
+	_, err := s.DB.SQL.ExecContext(ctx, `DELETE FROM gw_token WHERE token=?`, token)
+	return err
+}
+
+// LookupAccount 按用户名查玩家账号（gw_account，COLLATE NOCASE）。
+// 查库真出错必须报出去，由调用方决定是否回落配置账号。
+func (s *SQLiteStore) LookupAccount(ctx context.Context, username string) (store.Account, bool, error) {
+	account, found, err := s.DB.LookupAccountByUsername(ctx, username)
+	if err != nil || !found || account == nil {
+		if err != nil {
+			return store.Account{}, false, err
+		}
+		return store.Account{}, false, nil
+	}
+	return *account, true, nil
 }
 
 // useridSeqKey 共享 userid 计数器在 kv 表中的键。

@@ -2,11 +2,13 @@ package config
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStaticDatabasePathDefaultAndEnvOverride(t *testing.T) {
@@ -234,5 +236,127 @@ func TestAdminListenAllInterfaces(t *testing.T) {
 		if got := (Admin{HTTPAddr: tc.addr}).ListenAllInterfaces(); got != tc.want {
 			t.Fatalf("http_addr=%q 应判定监听所有网卡=%v，实得 %v", tc.addr, tc.want, got)
 		}
+	}
+}
+
+func TestGameRegionComesFromGateway(t *testing.T) {
+	for _, tc := range []struct{ name, yaml, want string }{
+		{"default", "", "CN"},
+		{"Russian region", "gateway:\n  region: RU\n", "RU"},
+		{"Chinese region", "gateway:\n  region: CN\n", "CN"},
+		{"other region", "gateway:\n  region: EN\n", "EN"},
+		{"no separate game region", "gateway:\n  region: CN\ngame:\n  region: RU\n", "CN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.yaml), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Game.Region != tc.want {
+				t.Fatalf("got %q, want %q", cfg.Game.Region, tc.want)
+			}
+		})
+	}
+}
+
+func TestGatewayRegionEnvOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("gateway:\n  region: CN\nlauncher:\n  game_region: US\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RF4_GATEWAY_REGION", "RU")
+	t.Setenv("RF4_GAME_CLIENT_REGION", "EN")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Gateway.Region != "RU" || cfg.Game.Region != "RU" || cfg.Launcher.GameRegion != "EN" {
+		t.Fatalf("region overrides: gateway=%q game=%q launcher=%q", cfg.Gateway.Region, cfg.Game.Region, cfg.Launcher.GameRegion)
+	}
+}
+
+func TestValidateAllowsLocalOrLANHostsAndRejectsPublic(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "localhost", "::1", "auto", "192.168.1.10", "10.0.0.5", "172.16.0.1", "169.254.1.2"} {
+		cfg := defaults()
+		cfg.Gateway.AdvertiseHost = host
+		if err := cfg.validate(); err != nil {
+			t.Fatalf("local/LAN host %q should pass validate(), got err=%v", host, err)
+		}
+	}
+	for _, host := range []string{"8.8.8.8", "1.1.1.1", "47.92.1.1", "0.0.0.0", "play.example.com", ""} {
+		cfg := defaults()
+		cfg.Gateway.AdvertiseHost = host
+		err := cfg.validate()
+		if !errors.Is(err, ErrPublicHostForbidden) {
+			t.Fatalf("public/invalid host %q should fail with ErrPublicHostForbidden, got err=%v", host, err)
+		}
+	}
+
+	for _, addr := range []string{":443", "0.0.0.0:443", "[::]:443", "127.0.0.1:443", "192.168.1.10:443"} {
+		if err := CheckListenBindHost("gateway.login_addr", addr); err != nil {
+			t.Fatalf("bind addr %q should pass CheckListenBindHost(), got err=%v", addr, err)
+		}
+	}
+	for _, addr := range []string{"47.92.1.1:443", "example.com:443"} {
+		if err := CheckListenBindHost("gateway.login_addr", addr); !errors.Is(err, ErrPublicHostForbidden) {
+			t.Fatalf("public bind addr %q should fail with ErrPublicHostForbidden, got err=%v", addr, err)
+		}
+	}
+}
+
+type fakeConn struct {
+	net.Conn
+	remote net.Addr
+	closed bool
+}
+
+func (c *fakeConn) RemoteAddr() net.Addr             { return c.remote }
+func (c *fakeConn) Close() error                     { c.closed = true; return nil }
+func (c *fakeConn) LocalAddr() net.Addr              { return &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 443} }
+func (c *fakeConn) SetDeadline(time.Time) error      { return nil }
+func (c *fakeConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *fakeConn) SetWriteDeadline(time.Time) error { return nil }
+
+type fakeListener struct {
+	conns []*fakeConn
+	idx   int
+}
+
+func (l *fakeListener) Accept() (net.Conn, error) {
+	if l.idx >= len(l.conns) {
+		return nil, net.ErrClosed
+	}
+	c := l.conns[l.idx]
+	l.idx++
+	return c, nil
+}
+func (l *fakeListener) Close() error   { return nil }
+func (l *fakeListener) Addr() net.Addr { return &net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: 443} }
+
+func TestLocalOnlyListenerDropsPublicPeers(t *testing.T) {
+	pubConn := &fakeConn{remote: &net.TCPAddr{IP: net.ParseIP("8.8.8.8"), Port: 54321}}
+	lanConn := &fakeConn{remote: &net.TCPAddr{IP: net.ParseIP("192.168.1.25"), Port: 54321}}
+	localConn := &fakeConn{remote: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 54322}}
+
+	ln := WrapLocalOnlyListener(&fakeListener{conns: []*fakeConn{pubConn, lanConn, localConn}}, nil, "test")
+
+	c1, err := ln.Accept()
+	if err != nil {
+		t.Fatalf("expected LAN conn, got err=%v", err)
+	}
+	if !pubConn.closed {
+		t.Fatal("public peer conn should have been closed immediately")
+	}
+	if c1 != lanConn {
+		t.Fatalf("expected lanConn, got %v", c1)
+	}
+
+	c2, err := ln.Accept()
+	if err != nil || c2 != localConn {
+		t.Fatalf("expected localConn, got c2=%v err=%v", c2, err)
 	}
 }

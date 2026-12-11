@@ -3,6 +3,7 @@ package gameserver
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -81,6 +82,10 @@ func build315() *proto.Value {
 // f0 不是最大渔获重量，而是客户端世界时钟的游戏日内分钟；客户端在
 // 接收 307 后以它校准 24 倍速时钟。把鱼重写进这里会导致篝火等所有
 // 依赖世界时钟的功能把鱼重误当成时间。
+//
+// 注意：本函数不带 f5（完成咖啡订购）等统计计数，且当前全仓无调用点。
+// 档案下发统一走 buildStats322W；新增调用点若误用本函数，统计页计数卡会
+// 静默回到 0。
 func BuildStats322(_ context.Context, _ *store.DB, _ int64) *proto.Value {
 	return wiregen.MustMakeObj("kkmhfbeldpg", map[int]*proto.Value{
 		0: proto.U32(gameMinuteOfDayAt(time.Now())),
@@ -92,22 +97,154 @@ func BuildStats322(_ context.Context, _ *store.DB, _ int64) *proto.Value {
 // 时钟基址 = f13.f0，之后 ×24 流逝。钓鱼游锚点（f23.oieepfcgjgn）用同一
 // 连续坐标（见 f23 注释），基址回绕会让跨午夜的锚点与 W 错位 1440 分钟。
 // 昼夜时刻 = W mod 1440，连续值 mod 回后与原日内分钟一致。
-func buildStats322W(wNow int64) *proto.Value {
+//
+// 玩家信息「统计」页顶部的计数卡不在 3/2 的 321 上，而是这张档案统计子块：
+// 2026-12-06 实机探针在 321 的 f11/f13(U64)、f22(U32) 与 322 的
+// f1~f3/f5~f7(U32) 同时打哨兵后，只有 322 的 f2/f3/f5/f6/f7 点亮对应卡片。
+//
+//	f2 损坏的钓竿  f3 损坏的渔轮  f5 完成咖啡订购
+//	f6 已参加赛事  f7 已赢赛事
+func buildStats322W(wNow, cafeOrdersCompleted, brokenRods, brokenReels, competitions, wins int64) *proto.Value {
 	return wiregen.MustMakeObj("kkmhfbeldpg", map[int]*proto.Value{
 		0: proto.U32(uint32(wNow)),
+		2: proto.U32(clampU32(brokenRods)),
+		3: proto.U32(clampU32(brokenReels)),
 		4: build315(),
+		5: proto.U32(uint32(cafeOrdersCompleted)),
+		6: proto.U32(clampU32(competitions)),
+		7: proto.U32(clampU32(wins)),
 	})
 }
 
+// clampU32 把计数收敛到 uint32 取值范围，负数按 0 处理，避免超大计数回绕。
+func clampU32(v int64) uint32 {
+	if v <= 0 {
+		return 0
+	}
+	if v > 0xffffffff {
+		return 0xffffffff
+	}
+	return uint32(v)
+}
+
+// careerStatCounts 是统计页四张生涯计数卡的数据。
+type careerStatCounts struct {
+	brokenRods, brokenReels, competitions, wins int64
+}
+
+// 生涯计数用的 player_counters 键。四张卡全部走计数器，不数业务表行：
+// 业务行会被删除（退出竞赛删 competition_member、竞赛清理删 competition_result），
+// 数行得到的是「当前还剩多少」，生涯卡必须单调不减。
+const (
+	careerCounterCompetitions = "competitions_joined"
+	careerCounterWins         = "competitions_won"
+	// careerCounterJoinDonePrefix + uid + ":" + comp_id：玩家已为该场竞赛计过参赛。
+	careerCounterJoinDonePrefix = "competition_join_counted:"
+	// careerCounterResultsDonePrefix + comp_id：该场竞赛的结果已落库并计过冠军。
+	careerCounterResultsDonePrefix = "competition_results_saved:"
+)
+
+// careerStatCards 汇总统计页「损坏的钓竿 / 损坏的渔轮 / 已参加赛事 /
+// 已赢赛事」四张卡。
+//
+// 四项都只读 player_counters，不受业务行生命周期影响：
+//   - 断竿断轮读 rod_breaks / reel_breaks。这两项由真正把耐久打到 0 的事件
+//     累加；item_damage_log 里的 reel_overload 还会记录摩擦片磨穿（每次钓鱼
+//     都可能产生），按日志计数会把磨损当成坏轮。
+//   - 参赛/获胜读 competitions_joined / competitions_won，在 6/7 报名成功与
+//     6/3 首次结算时累加。不能数 competition_member / competition_result：
+//     退出或被踢会删成员行、整场清理会删成绩行，数字会往回掉。
+//
+// 任何一项查不到都按 0 返回，不能让一张计数卡拖垮整个档案下发。
+func (s *Server) careerStatCards(ctx context.Context, uid int64) careerStatCounts {
+	var c careerStatCounts
+	if s == nil || s.DB == nil || s.DB.SQL == nil {
+		return c
+	}
+	c.brokenRods = s.playerCounter(ctx, uid, "rod_breaks")
+	c.brokenReels = s.playerCounter(ctx, uid, "reel_breaks")
+	c.competitions = s.playerCounter(ctx, uid, careerCounterCompetitions)
+	c.wins = s.playerCounter(ctx, uid, careerCounterWins)
+	return c
+}
+
+// bumpCareerCounter 累加一项生涯计数器。写失败只记日志：计数卡少一分不影响
+// 当前请求的成功语义（报名/结算本身已经完成，不能因为计数写失败而回滚）。
+func (s *Server) bumpCareerCounter(uid int64, key string) {
+	if s == nil || s.DB == nil || s.DB.SQL == nil || uid <= 0 {
+		return
+	}
+	if _, err := s.DB.SQL.ExecContext(s.dbCtx(), `
+		INSERT INTO player_counters(uid, key, value) VALUES(?,?,1)
+		ON CONFLICT(uid,key) DO UPDATE SET value=value+1`, uid, key); err != nil && s.log != nil {
+		s.log.Warn("生涯计数写入失败", "uid", uid, "key", key, "err", err)
+	}
+}
+
+func careerCompetitionJoinMarker(uid int64, compID string) string {
+	return fmt.Sprintf("%s%d:%s", careerCounterJoinDonePrefix, uid, compID)
+}
+
+// bumpCareerCounterOnce 在同一事务中写入一次性标记与计数器。已标记时返回
+// false；标记或计数写失败时全部回滚，不能把只完成一半的状态当成已计数。
+func (s *Server) bumpCareerCounterOnce(ctx context.Context, uid int64, key, markerKey string) (bool, error) {
+	if s == nil || s.DB == nil || s.DB.SQL == nil || uid <= 0 || key == "" || markerKey == "" {
+		return false, nil
+	}
+	tx, err := s.DB.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO kv(k,v) VALUES(?,'1') ON CONFLICT(k) DO NOTHING`, markerKey)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO player_counters(uid,key,value) VALUES(?,?,1)
+		ON CONFLICT(uid,key) DO UPDATE SET value=value+1`, uid, key); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// profileClockBase 返回 307 档案状态块 f13.f0（以及欢乐时光 f1）共用的游戏分钟基准。
+//
+// 只放「累计在线小时 × 1440」，**不能**再叠加当前游戏日内分钟：
+// 客户端统计页把 f0 / 1440 **四舍五入**取整显示天数（2026-12-06 实机判定：
+// f0=724 → 0.503 → 显示 1 天；分支实测 f0≈700 → 0.486 → 显示 0 天，
+// 两点合起来排除 floor 与 ceil，只剩四舍五入）。叠加日内分钟后，
+// 日内分钟 ≥720 的整整半程都会被进位成下一天，数字每小时在 N/N+1 之间跳。
+//
+// 昼夜相位与世界钟都由 2/2 的真实 UTC FILETIME 维护（篝火/船票/钓鱼游同理），
+// 不读 f13.f0，所以这里丢掉日内分钟不会影响任何玩法。
+func (s *Server) profileClockBase(ctx context.Context, uid int64) int64 {
+	hours := int64(0)
+	if s != nil && s.DB != nil {
+		hours = s.DB.PlaySeconds(ctx, uid) / 3600
+	}
+	return hours * 1440
+}
+
 // build745 构造通行证/欢乐时光状态块。
-// f0=状态枚举、f1=欢乐时光结束的世界游戏分钟坐标、f2=结束墙钟（FILETIME）。
+// f0=状态枚举、f1=欢乐时光结束的档案时钟坐标（与 f13.f0 同基准）、f2=结束墙钟（FILETIME）。
 // 客户端主页倒计时（RUIHappyHourWidget.kanomlofomo）按
 //
 //	f1 − (f13.f0 + 档案到达后的真实分钟)
 //
-// 计算，f13.f0 是 BuildStats322W 下发的连续世界游戏分钟 W（客户端
-// hncnmlgnhjm.nfegbblgion 转交 nnfmkefpbdi.mmpnhgcccop），因此 f1 必须写成
-// W + 期望剩余真实分钟；f2 只被状态 2「下一场」使用。
+// 计算，f13.f0 是 BuildStats322W 下发的档案时钟（profileClockBase，见该函数）。
+// 只要 f1 与 f13.f0 用同一基准就不会错，因此 f1 写成「档案时钟 + 期望剩余真实分钟」。
 func build745(hhState int, hhMinutes int64, hhEnd uint64) *proto.Value {
 	return wiregen.MustMakeObj("dnijhkbdfan", map[int]*proto.Value{
 		0: proto.U32(uint32(hhState)),
@@ -148,15 +285,16 @@ func build5012(stages []uint32, end uint64) *proto.Value {
 }
 
 // BuildProfile307 全量本人档案（801.f7、807 等会话内嵌 profile 也共用）。
-// wNow 是构档案时刻的客户端会话游戏分钟（sessionGameMin），用于校准钓鱼游
-// 启表基准；登录时刻的调用传 0。 See BuildProfile307W。
+// 登录时刻的调用传 0；会话内下发走 BuildProfile307W。 See BuildProfile307W。
 func (s *Server) BuildProfile307(ctx context.Context, uid int64) (*proto.Value, error) {
 	return s.BuildProfile307W(ctx, uid, 0)
 }
 
-// BuildProfile307W 同上，wNow 为会话游戏时钟（登录时为 0，会话中递增）。
-// 会话内下发（1/14 响应、2/1 推送、3/38 响应等）必须带当前 W，否则客户端
-// 会把已启表钓鱼游的剩余算成负数（立刻显示"已过期"）。
+// BuildProfile307W 同上，wNow 为构档案时刻的档案时钟（profileClockBase：
+// 在线小时×1440），只喂 f13.f0 与欢乐时光 f1，不参与世界坐标。
+// 会话内下发（1/14 响应、2/1 推送、3/38 响应等）必须带当前值，否则客户端
+// 会把已启表钓鱼游的剩余算成负数（立刻显示"已过期"）——钓鱼游锚点本身
+// 已改成世界时钟（见下方 f23 注释），不受 wNow 影响。
 func (s *Server) BuildProfile307W(ctx context.Context, uid int64, wNow int64) (*proto.Value, error) {
 	p, err := s.DB.EnsureProfile(ctx, uid)
 	if err != nil {
@@ -226,7 +364,11 @@ func (s *Server) BuildProfile307W(ctx context.Context, uid int64, wNow int64) (*
 		var start int64
 		if st.LastConsumeTS > 0 {
 			started = 1
-			start = wNow + 3
+			// 锚点必须站世界时钟：客户端 W 由 2/2 真实 UTC 校准（2026-12-06 实机：
+			// f13.f0≈700 时 802.f0 用 1.43 亿仍能正常点火，证明世界钟不吃 f13.f0），
+			// 而 wNow 现在是档案时钟（在线小时×1440，只喂统计页天数与欢乐时光）。
+			// 用 wNow 做锚点会让客户端算出差 1.4 亿的负剩余、立即判过期。
+			start = worldTotalGameMin(time.Now()) + 3
 		}
 		vouchers = append(vouchers, wiregen.MustMakeObj("hajlpdpmnfe", map[int]*proto.Value{
 			0: proto.StrVal(st.Place),
@@ -248,14 +390,29 @@ func (s *Server) BuildProfile307W(ctx context.Context, uid int64, wNow int64) (*
 		s.log.Warn("奖杯鱼种数读取失败，按 0 下发", "uid", uid, "err", rareErr)
 	}
 
+	// 统计页「完成咖啡订购」= cafe_order_completion 的行数。该表按
+	// (uid, order_id) 唯一，回执重放与同单重交不会重复计；查询失败按 0
+	// 下发，不能让整个档案响应失败。
+	cafeOrdersCompleted, cafeErr := s.DB.CafeOrdersCompleted(ctx, uid)
+	if cafeErr != nil {
+		s.log.Warn("咖啡厅完成订单数读取失败，按 0 下发", "uid", uid, "err", cafeErr)
+	}
+
+	// 同页另外四张生涯计数卡：损坏的钓竿/渔轮、已参加/已赢赛事。
+	// 断竿断轮读 player_counters 的权威计数器（rod_breaks/reel_breaks），
+	// 不数 item_damage_log：那边 reel_overload 同时记录摩擦片磨穿，按日志数
+	// 会把每次磨损都算成坏轮。查询失败按 0，不影响档案下发。
+	career := s.careerStatCards(ctx, uid)
+
 	// f24(pdomjfdnghk/dlgnjgfjcaj).emegkdcimkp 是欢乐时光状态枚举（客户端
 	// RUIHappyHourWidget 的 0~4 分支）：0=未开放（显示"需要高级会员"）、
 	// 1=已就绪（无倒计时）、2=下一场时间、3=进行中（按剩余分钟倒计时）、
 	// 4=今日已结束。客户端显示的真实剩余分钟 = (f1 − W) / 24：f1 与世界时钟
 	// 同为游戏分钟坐标，游戏内 24 分钟才走 1 真实分钟，所以这里按 24 倍写入。
-	// 客户端没有"不限时长"状态：状态 3 的文案只有"{n} 分钟剩余"与"剩余不到
-	// 一分钟"（本地化 kDlg_CP_HappyHour_Status_Activated/Activated2），因此永久
-	// 会员不能下发有限倒计时，改用状态 1（就绪）；总开关关闭时用 4（不进行）。
+	// 状态 3 的文案只有"{n} 分钟剩余"与"剩余不到一分钟"（本地化
+	// kDlg_CP_HappyHour_Status_Activated/Activated2），所以倒计时直接写当天
+	// 剩余额度；当天还没抛竿/挖饵/制作时下发状态 1（就绪），额度用完或
+	// 总开关关闭时用 4。
 	hhState := 0
 	hhMinutes := int64(0)
 	hhEnd := pass745F2
@@ -263,7 +420,9 @@ func (s *Server) BuildProfile307W(ctx context.Context, uid int64, wNow int64) (*
 		switch {
 		case !hh.Enabled:
 			hhState = 4
-		case hh.Unlimited:
+		case hh.RemainingSeconds <= 0:
+			hhState = 4
+		case !hh.Started:
 			hhState = 1
 		default:
 			hhMinutes = wNow + (hh.RemainingSeconds+59)/60*24
@@ -290,7 +449,8 @@ func (s *Server) BuildProfile307W(ctx context.Context, uid int64, wNow int64) (*
 		10: proto.U32(membershipKind),
 		11: proto.U64(membershipExp),
 		12: s.buildPose308(ctx, uid),
-		13: buildStats322W(wNow),
+		13: buildStats322W(wNow, cafeOrdersCompleted,
+			career.brokenRods, career.brokenReels, career.competitions, career.wins),
 		14: proto.U32(0),
 		15: proto.U32(profileFlags),
 		16: proto.U32(uint32(rareCatches)),
@@ -441,7 +601,8 @@ func (s *Server) BuildShortcutList(ctx context.Context, uid int64) *proto.Value 
 
 // Push2_1 推送当前档案，用于刷新货币与等级。
 func (s *Session) Push2_1() {
-	p, err := s.Srv.BuildProfile307W(s.pushCtx(), s.Userid, worldTotalGameMin(time.Now()))
+	p, err := s.Srv.BuildProfile307W(s.pushCtx(), s.Userid,
+		s.Srv.profileClockBase(s.pushCtx(), s.Userid))
 	if err != nil {
 		s.log.Warn("2/1 构造失败", "err", err)
 		return

@@ -441,6 +441,9 @@ func (s *Server) ItemToTree(ctx context.Context, it *store.Item) (*proto.Value, 
 		if err := s.projectLureHookSlots(ctx, it, obj); err != nil {
 			return nil, err
 		}
+		// 拟饵 f1（nkogmkobfng）现在只承载物理下沉系数：旧的活动钩下标
+		// 已迁到独立 KV，启动迁移负责把存量 f1 归位到 lureRetrieveSinkF1。
+		// 这里是纯投影路径，不再改写 wire，也不落库。
 	}
 	ensureFeedMixQty(it, obj.Fields)
 	return obj, nil
@@ -503,6 +506,11 @@ func (s *Server) materializeInto(ctx context.Context, class string, def *store.I
 				}
 			}
 		}
+		// f1（nkogmkobfng）是客户端 LureSimple 直接消费的收线下沉系数。
+		// 老实现把它当钩下标落下 0，导致同客户端连模拟器不沉。活动钩下标
+		// 已迁到 lure_state，这里按物理语义写入标定值，保证新建拟饵落库的
+		// f1 与客户端消费口径一致（00104 迁移同样修正存量行）。
+		setWireFloat(obj.Fields, class, fieldIdxByCS(class, "nkogmkobfng"), lureRetrieveSinkF1)
 	}
 }
 
@@ -1040,7 +1048,7 @@ func firstNonNil(fields []proto.Field, idx int) proto.Field {
 }
 
 // defaultRig153 在 f5 缺失时按竿型构造默认钓组。
-// 钓线和渔轮放在 f3/f4 专用字段中，不进入 f5；沉底族不包含浮漂组件。
+// 钓线和渔轮放在 f3/f4 专用字段中，不进入 f5；没有浮漂槽的钓组不包含浮漂组件。
 func (s *Server) defaultRig153(ctx context.Context, it *store.Item) *proto.Value {
 	components := proto.Args(proto.S("81"))
 	rigType := s.rigTypeOfItem(ctx, it)
@@ -1054,8 +1062,8 @@ func (s *Server) defaultRig153(ctx context.Context, it *store.Item) *proto.Value
 			if _, special := categorySlotField[rc.Slot]; special {
 				continue // 钓线/渔轮：写竿的 f3/f4 专用字段，不进 f5
 			}
-			if bottomRigTypes[rigType] && rc.Slot == 28 {
-				continue // 沉底族无浮漂槽
+			if rigType != 0 && rc.Slot == catFloat && len(slotIndicesFor(rigType, catFloat)) == 0 {
+				continue // 没有浮漂槽
 			}
 			components.Items = append(components.Items,
 				wiregen.MustMakeObj("gcfcdnfmnbh", map[int]*proto.Value{

@@ -9,6 +9,7 @@ package admin
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 )
 
@@ -19,14 +20,22 @@ type adminAudit struct {
 	detail string
 }
 
-// adminWrite 一次管理写操作要提交的副作用：若干审计行与若干队列指令。
+// adminWrite 一次管理写操作要提交的副作用：前置事务写、若干审计行与若干队列指令。
 type adminWrite struct {
 	admin  string
+	before []func(context.Context, *sql.Tx) error
 	audits []adminAudit
 	queue  []string
 	// businessApplied 表示业务写入已在本事务之外提交成功。此时审计/队列失败
 	// 只能说明"副作用没记上或没投递"，不能让管理员重复提交业务本身。
 	businessApplied bool
+}
+
+// exec 追加一条与审计、队列指令同事务提交的数据库写操作。
+func (w *adminWrite) exec(fn func(context.Context, *sql.Tx) error) {
+	if fn != nil {
+		w.before = append(w.before, fn)
+	}
 }
 
 // markBusinessApplied 标记业务写入已落库，供失败响应选择正确语义。
@@ -52,6 +61,11 @@ func (s *Server) commit(ctx context.Context, w adminWrite) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	for _, fn := range w.before {
+		if err := fn(ctx, tx); err != nil {
+			return err
+		}
+	}
 	for _, a := range w.audits {
 		if err := s.db.AuditLogWriteTx(ctx, tx, w.admin, a.action, a.target, a.detail); err != nil {
 			return err
@@ -78,10 +92,10 @@ func (s *Server) commitAdmin(ctx context.Context, w http.ResponseWriter, aw admi
 		}
 		if aw.businessApplied {
 			s.log.l.Error("业务写入已生效，审计或指令写入失败", attrs...)
-			httpError(w, 500, "业务已生效，但审计或指令写入失败；请勿重复提交，先核对结果")
+			httpError(w, 500, apiMessage("admin.api.business_applied"))
 		} else {
 			s.log.l.Error("管理操作未生效：审计或指令写入失败", attrs...)
-			httpError(w, 500, "操作未生效：审计或指令写入失败，可重试")
+			httpError(w, 500, apiMessage("admin.api.business_not_applied"))
 		}
 		return false
 	}

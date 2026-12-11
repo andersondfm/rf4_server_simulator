@@ -1,5 +1,5 @@
 param([switch]$OfflineTools)
-# 构建 Windows 服务端程序和 launcher，输出到 bin/。
+# 构建 Windows 服务端程序，输出到 bin/。OFCL launcher/join 由发布流程嵌入。
 $ErrorActionPreference = "Stop"
 
 $version = Get-Date -Format "yyyyMMddHHmmss"
@@ -16,7 +16,7 @@ try {
 $ldflags = "-s -w -X 'rf4server/internal/buildinfo.Version=$version' -X 'rf4server/internal/buildinfo.BuildTs=$buildTs' -X 'rf4server/internal/buildinfo.GitCommit=$commit' -X 'rf4server/internal/buildinfo.SourceDir=$sourceDir'"
 New-Item -ItemType Directory -Force -Path "bin" | Out-Null
 
-$commands = @("gateway", "gameserver", "seed")
+$commands = @("gateway", "gameserver", "admin", "seed")
 if ($OfflineTools) { $commands += @("import-character", "local-membership") }
 foreach ($cmd in $commands) {
     go build -trimpath -ldflags $ldflags -o "bin/$cmd.exe" "./cmd/$cmd"
@@ -24,13 +24,6 @@ foreach ($cmd in $commands) {
     Write-Host "build bin/$cmd.exe ok"
 }
 
-# launcher 是托盘程序，不显示控制台窗口。
-go build -trimpath -ldflags "$ldflags -H=windowsgui" -o "bin/launcher.exe" "./cmd/launcher"
-if ($LASTEXITCODE -ne 0) { throw "build launcher failed" }
-Write-Host "build bin/launcher.exe ok"
-
-# 新架构不再生成 admin.exe；清理旧版本遗留，避免误启动独立管理端口。
-Remove-Item -LiteralPath "bin/admin.exe" -Force -ErrorAction SilentlyContinue
 Write-Host "done -> bin/"
 
 if ($OfflineTools) {

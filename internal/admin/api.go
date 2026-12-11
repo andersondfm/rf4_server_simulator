@@ -6,7 +6,11 @@ package admin
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -24,6 +28,7 @@ import (
 
 	"rf4server"
 	"rf4server/internal/config"
+	"rf4server/internal/ecology/paint"
 	"rf4server/internal/gameserver"
 	"rf4server/internal/logging"
 	"rf4server/internal/store"
@@ -53,6 +58,10 @@ type Server struct {
 
 	// 内嵌前端根；handleIndexPage 用它渲染语言页面壳（i18n）。
 	webFS fs.FS
+
+	// deleteWait 是删除玩家档案后等待 gameserver 确认的最长时间；
+	// 测试里可设为 0，生产走 NewServer 的默认值。
+	deleteWait time.Duration
 }
 
 type plog struct{ l logger }
@@ -68,7 +77,9 @@ const releaseNotesFilename = "发布说明.md"
 // NewServer 构建管理后台（webFS 为内嵌前端，nil 时只有 API）。
 // 运行时指令写入共享 SQLite 队列，由 gameserver 轮询消费。
 func NewServer(cfg config.Admin, db *store.DB, log logger, webFS fs.FS) *Server {
-	s := &Server{cfg: cfg, db: db, log: &plog{l: log}, jwtKey: []byte(cfg.JWTSecret), webFS: webFS}
+	s := &Server{cfg: cfg, db: db, log: &plog{l: log}, jwtKey: []byte(cfg.JWTSecret), webFS: webFS,
+		deleteWait: 6 * time.Second}
+	paintSvc := paint.NewService(&paintBridge{s: s})
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 
@@ -95,7 +106,9 @@ func NewServer(cfg config.Admin, db *store.DB, log logger, webFS fs.FS) *Server 
 	mux.HandleFunc("POST /api/players/skills/update", auth(s.handlePlayerSkillUpdate))
 	mux.HandleFunc("POST /api/players/skills/points", auth(s.handlePlayerSkillPoints))
 	mux.HandleFunc("POST /api/players/kick", auth(s.handleKick))
+	mux.HandleFunc("POST /api/players/happy-hour/reset", auth(s.handleHappyHourReset))
 	mux.HandleFunc("POST /api/players/ban", auth(s.handleBan))
+	mux.HandleFunc("POST /api/players/delete", auth(s.handlePlayerDelete))
 	mux.HandleFunc("GET /api/catalog/items", s.handleCatalogItems)   // 匿名只读：不登录也能看
 	mux.HandleFunc("GET /api/catalog/groups", s.handleCatalogGroups) // 匿名只读：不登录也能看
 	mux.HandleFunc("GET /api/stores", s.handleStores)                // 匿名只读：不登录也能看
@@ -113,6 +126,12 @@ func NewServer(cfg config.Admin, db *store.DB, log logger, webFS fs.FS) *Server 
 	mux.HandleFunc("POST /api/fish/bite_mode", auth(s.handleBiteModeSet))
 	mux.HandleFunc("GET /api/hooks/profiles", s.handleHookProfiles) // 匿名只读：不登录也能看
 	mux.HandleFunc("POST /api/hooks/profiles", auth(s.handleHookProfileSave))
+
+	mux.HandleFunc("GET /api/cafe/bounties", s.handleCafeBounties)                     // 匿名只读：不登录也能看
+	mux.HandleFunc("POST /api/cafe/bounties", auth(s.handleCafeBountySave))            // 保存某水域 10 个悬赏槽位
+	mux.HandleFunc("POST /api/cafe/bounties/refresh", auth(s.handleCafeBountyRefresh)) // 立即刷单，从现在重新计时
+	mux.HandleFunc("POST /api/cafe/bounties/reset", auth(s.handleCafeBountyReset))     // 恢复内置报价
+
 	mux.HandleFunc("GET /api/bait/prefs", s.handleBaitPrefs)           // 匿名只读：不登录也能看
 	mux.HandleFunc("GET /api/bait/items", s.handleBaitItems)           // 匿名只读：不登录也能看
 	mux.HandleFunc("GET /api/bait/categories", s.handleBaitCategories) // 匿名只读：不登录也能看
@@ -125,10 +144,54 @@ func NewServer(cfg config.Admin, db *store.DB, log logger, webFS fs.FS) *Server 
 	mux.HandleFunc("POST /api/fish/zones", auth(s.handleFishZoneSave))
 	mux.HandleFunc("POST /api/fish/zones/delete", auth(s.handleFishZoneDelete))
 	mux.HandleFunc("POST /api/mail/send", auth(s.handleMailSend))
+	// 生态编辑器：活动区 / 热点区 / 水域共用一套 handler，原生只做认证包装。
+	mux.HandleFunc("GET /api/fish/water", auth(paint.FishWaterListHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/water", auth(paint.FishWaterSaveHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/paint", auth(paint.FishPaintListHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint", auth(paint.FishPaintSaveHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint/zone-config", auth(paint.FishPaintZoneConfigHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint/zone-enabled", auth(paint.FishZoneEnabledHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/paint/boosts", auth(paint.FishPaintBoostsHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/paint/boost", auth(paint.FishPaintBoostGetHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint/boost", auth(paint.FishPaintBoostHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/paint/global-zone-config", auth(paint.FishGlobalZoneConfigGetHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint/global-zone-config", auth(paint.FishGlobalZoneConfigSaveHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint/delete", auth(paint.FishPaintDeleteHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint/clear", auth(paint.FishPaintClearHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/paint/export", auth(paint.FishPaintExportHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/paint/import", auth(paint.FishPaintImportHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/water/export", auth(paint.FishWaterExportHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/water/import", auth(paint.FishWaterImportHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/hotspots", auth(paint.FishHotspotsHandler(paintSvc)))
+	mux.HandleFunc("GET /api/fish/active-zones", auth(paint.FishActiveZonesHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/active-zones/update", auth(paint.FishActiveZonesUpdateHandler(paintSvc)))
+	mux.HandleFunc("POST /api/fish/active-zones/reset", auth(paint.FishActiveZonesResetHandler(paintSvc)))
+	// 鱼情浮框的三个只读诊断接口。
+	mux.HandleFunc("GET /api/fish/bait-drop-weights", auth(s.handleBaitDropWeights))
+	mux.HandleFunc("GET /api/fish/fish-bait-ranks", auth(s.handleFishBaitRanks))
+	mux.HandleFunc("GET /api/fish/hotspot-catch-expect", auth(s.handleHotspotCatchExpect))
+
 	mux.HandleFunc("GET /api/audit", auth(s.handleAudit))          // 含管理员账号与操作明细，必须登录
 	mux.HandleFunc("GET /api/about", s.handleAbout)                // 匿名只读：不登录也能看
 	mux.HandleFunc("GET /api/release-notes", s.handleReleaseNotes) // 匿名只读：不登录也能看
 
+	// 玩家账号管理：管理员在这里创建普通玩家账号（玩家不能自助注册）。
+	// 注意：这些路由走后台 JWT 鉴权，与玩家账号（gw_account）完全无关——
+	// 玩家用户名/密码在 /api/login 上必然校验失败，因此无法登录后台。
+	mux.HandleFunc("GET /api/accounts", auth(s.handleAccountList))
+	mux.HandleFunc("POST /api/accounts", auth(s.handleAccountCreate))
+	mux.HandleFunc("POST /api/accounts/update", auth(s.handleAccountUpdate))
+	mux.HandleFunc("POST /api/accounts/delete", auth(s.handleAccountDelete))
+	mux.HandleFunc("GET /api/accounts/logs", auth(s.handleAccountLogs))
+
+	// 生态编辑器前端资源独立 embed 在 internal/ecology/paint/web，始终不缓存。
+	paintAssets := http.StripPrefix("/paint-assets/", http.FileServer(http.FS(paint.WebFS())))
+	mux.Handle("GET /paint-assets/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+		w.Header().Set("Pragma", "no-cache")
+		w.Header().Set("Expires", "0")
+		paintAssets.ServeHTTP(w, r)
+	}))
 	// 纸地图贴图运行时加载（素材不入仓库，见 paper_maps.go）：
 	// 先于 SPA FileServer 注册，web/ 内已不再内嵌 maps 目录。
 	mux.Handle("GET /maps/", http.HandlerFunc(s.handleMapTextures))
@@ -180,6 +243,11 @@ func (s *Server) Start() (<-chan error, error) {
 	if err != nil {
 		return nil, err
 	}
+	var warnLog logger
+	if s.log != nil {
+		warnLog = s.log.l
+	}
+	ln = config.WrapLocalOnlyListener(ln, warnLog, "admin_http")
 	s.ln = ln
 	errCh := make(chan error, 1)
 	go func() {
@@ -214,13 +282,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := readJSON(r, &req); err != nil {
-		httpError(w, 400, "参数错误")
+		httpError(w, 400, apiMessage("admin.api.invalid_parameters"))
 		return
 	}
 	ok, err := s.db.AdminVerify(r.Context(), req.Username, req.Password)
 	if err != nil || !ok {
 		s.log.l.Warn("管理登录失败", "user", req.Username)
-		httpError(w, 401, "用户名或密码错误")
+		httpError(w, 401, apiMessage("admin.api.invalid_credentials"))
 		return
 	}
 	if err := s.db.AuditLogWrite(r.Context(), req.Username, "login", "", ""); err != nil {
@@ -234,7 +302,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	})
 	signed, err := token.SignedString(s.jwtKey)
 	if err != nil {
-		httpError(w, 500, "签发失败")
+		httpError(w, 500, apiMessage("admin.api.token_issue_failed"))
 		return
 	}
 	writeJSON(w, map[string]string{"token": signed})
@@ -243,12 +311,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) withAuth(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-			httpError(w, 401, "未认证")
+			httpError(w, 401, apiMessage("admin.api.unauthenticated"))
 			return
 		}
 		username := s.parseAdmin(r.Header.Get("Authorization"))
 		if username == "" {
-			httpError(w, 401, "会话过期")
+			httpError(w, 401, apiMessage("admin.api.session_expired"))
 			return
 		}
 		h(w, r.WithContext(context.WithValue(r.Context(), ctxAdmin{}, username)))
@@ -302,7 +370,8 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	// 默认口令/默认签名密钥的告警在总览页直接可见，不必翻日志；匿名请求也需要看到。
-	payload := map[string]any{"pg": "up", "warnings": s.cfg.WeakWarnings()}
+	language, _ := langFromRequest(r)
+	payload := map[string]any{"pg": "up", "warnings": s.cfg.WeakWarningsForLanguage(language)}
 	if u := s.updatePayload(); u != nil {
 		payload["update"] = u
 	}
@@ -334,7 +403,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTunableList(w http.ResponseWriter, r *http.Request) {
 	m, err := s.db.TunableList(r.Context())
 	if err != nil {
-		httpError(w, 500, err.Error())
+		httpError(w, 500, err)
 		return
 	}
 	writeJSON(w, m)
@@ -359,7 +428,7 @@ func validateEventBranches(value string) error {
 	for _, part := range strings.Split(value, ",") {
 		n, err := strconv.Atoi(strings.TrimSpace(part))
 		if err != nil || n < 9 || n > 20 {
-			return fmt.Errorf("活动分支只能是 9~20 的 ID，用逗号分隔")
+			return apiMessage("admin.api.event_branches")
 		}
 	}
 	return nil
@@ -377,27 +446,27 @@ func validateEventStageGifts(value string) error {
 		Qty  int64  `json:"qty"`
 	}
 	if err := json.Unmarshal([]byte(value), &parsed); err != nil {
-		return fmt.Errorf("阶段奖励必须是有效 JSON")
+		return apiMessage("admin.api.event_json")
 	}
 	for branch, stages := range parsed {
 		n, err := strconv.Atoi(branch)
 		if err != nil || n < 9 || n > 20 {
-			return fmt.Errorf("阶段奖励分支只能是 9~20 的 ID")
+			return apiMessage("admin.api.event_reward_branch")
 		}
 		for stage, gifts := range stages {
 			s, err := strconv.Atoi(stage)
 			if err != nil || s < 0 || s > gameserver.EventStageCount(int64(n)) {
-				return fmt.Errorf("活动分支 %d 的阶段只能是 0~%d（0 表示全部完成）", n, gameserver.EventStageCount(int64(n)))
+				return apiMessage("admin.api.event_stage", map[string]any{"branch": n, "max": gameserver.EventStageCount(int64(n))})
 			}
 			if len(gifts) == 0 {
-				return fmt.Errorf("阶段奖励 %s/%s 至少要有一件物品", branch, stage)
+				return apiMessage("admin.api.event_empty", map[string]any{"branch": branch, "stage": stage})
 			}
 			for _, gift := range gifts {
 				if strings.TrimSpace(gift.Item) == "" {
-					return fmt.Errorf("阶段奖励 %s/%s 的物品 ID 不能为空", branch, stage)
+					return apiMessage("admin.api.event_item_empty", map[string]any{"branch": branch, "stage": stage})
 				}
 				if gift.Qty < 1 || gift.Qty > 99 {
-					return fmt.Errorf("阶段奖励 %s/%s 的数量必须在 1~99", branch, stage)
+					return apiMessage("admin.api.event_qty", map[string]any{"branch": branch, "stage": stage})
 				}
 			}
 		}
@@ -428,10 +497,10 @@ func (s *Server) validateEventStageGiftItems(ctx context.Context, value string) 
 					LEFT JOIN item_catalog c ON c.item_id=d.item_id
 					WHERE d.item_id=? AND ` + completeCatalogCondition() + `)`
 				if err := s.db.SQL.QueryRowContext(ctx, query, gift.Item).Scan(&exists); err != nil {
-					return fmt.Errorf("奖励物品目录读取失败: %w", err)
+					return apiMessage("admin.api.event_catalog", map[string]any{"detail": err.Error()})
 				}
 				if !exists {
-					return fmt.Errorf("奖励物品不存在或不是完整商品: %s", gift.Item)
+					return apiMessage("admin.api.event_item_missing", map[string]any{"item": gift.Item})
 				}
 				checked[gift.Item] = true
 			}
@@ -474,37 +543,83 @@ var reelWearTunableRanges = map[string]tunableRange{
 	"reel_load_max_tick_seconds": {min: 0.01, max: 600},
 }
 
+// boolTunableKeys 是只接受 "0"/"1" 的开关型 tunable。
+//
+// 集中成一张表而不是逐个 req.Key == "..." 串联：新增开关只需在这里加一行，
+// 不用改 handleTunableSet 的判断链，也不会漏掉值域校验。
+var boolTunableKeys = map[string]bool{
+	"fish_ecology_enabled":            true,
+	"fish_bait_rules_enabled":         true,
+	"fish_distribution_enabled":       true,
+	"fish_weather_enabled":            true,
+	"marine_layer_enabled":            true,
+	"happy_hour_enabled":              true,
+	"grade_ratio_enabled":             true,
+	"fish_hunt_enabled":               true,
+	"two_stage_hunt_enabled":          true,
+	"hook_nibble_enabled":             true,
+	"float_f19_force_one":             true,
+	"event_anniversary_enabled":       true,
+	"event_newyear_enabled":           true,
+	"condition_health_enabled":        true,
+	"condition_fishing_pause_enabled": true,
+	"bite_pace_enabled":               true,
+	"sonar_echo":                      true,
+	"bite_watchdog_enabled":           true,
+}
+
 func (s *Server) handleTunableSet(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Key   string `json:"key"`
 		Value string `json:"value"`
 	}
 	if err := readJSON(r, &req); err != nil || req.Key == "" {
-		httpError(w, 400, "参数错误")
+		httpError(w, 400, apiMessage("admin.api.invalid_parameters"))
 		return
 	}
-	if (req.Key == "fish_ecology_enabled" || req.Key == "fish_bait_rules_enabled" || req.Key == "fish_distribution_enabled" || req.Key == "fish_weather_enabled" || req.Key == "marine_layer_enabled" || req.Key == "happy_hour_enabled" || req.Key == "grade_ratio_enabled" || req.Key == "fish_hunt_enabled" || req.Key == "two_stage_hunt_enabled" || req.Key == "hook_nibble_enabled" || req.Key == "event_anniversary_enabled" || req.Key == "event_newyear_enabled" || req.Key == "condition_health_enabled" || req.Key == "condition_fishing_pause_enabled" || req.Key == "bite_pace_enabled") && req.Value != "0" && req.Value != "1" {
-		httpError(w, 400, "开关只能为 0 或 1")
+	if boolTunableKeys[req.Key] && req.Value != "0" && req.Value != "1" {
+		httpError(w, 400, apiMessage("admin.api.switch_binary"))
 		return
+	}
+	if req.Key == "happy_hour_daily_minutes" {
+		v, err := strconv.Atoi(strings.TrimSpace(req.Value))
+		if err != nil || v < int(store.HappyHourMinDailyMinutes) || v > int(store.HappyHourMaxDailyMinutes) {
+			httpError(w, 400, apiMessage("admin.happy_hour.daily_range", map[string]any{"min": store.HappyHourMinDailyMinutes, "max": store.HappyHourMaxDailyMinutes}))
+			return
+		}
 	}
 	if req.Key == "hook_spawn_match_strength" {
 		v, err := strconv.ParseFloat(req.Value, 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 2 {
-			httpError(w, 400, "钩型发鱼软匹配强度必须在 0~2")
+			httpError(w, 400, apiMessage("admin.api.hook_match_range"))
+			return
+		}
+	}
+	if req.Key == "hook_nibble_rate" {
+		v, err := strconv.ParseFloat(req.Value, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+			httpError(w, 400, apiMessage("admin.api.hook_nibble_rate_range"))
+			return
+		}
+	}
+	if req.Key == "lure_cast_hit_percent" {
+		v, err := strconv.ParseFloat(strings.TrimSpace(req.Value), 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
+			httpError(w, 400, apiMessage("admin.api.lure_cast_hit_percent_range"))
 			return
 		}
 	}
 	if strings.HasPrefix(req.Key, "grade_pct_") {
 		v, err := strconv.ParseFloat(req.Value, 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-			httpError(w, 400, "鱼获档位权重必须是非负数字")
+			httpError(w, 400, apiMessage("admin.api.grade_weight_nonnegative"))
 			return
 		}
 	}
 	if strings.HasPrefix(req.Key, "skill_grade_mult_") {
 		v, err := strconv.ParseFloat(strings.TrimSpace(req.Value), 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 20 {
-			httpError(w, 400, "鱼获档位熟练度倍数必须在 0 ~ 20 之间")
+			httpError(w, 400, apiMessage("admin.api.skill_multiplier_range"))
 			return
 		}
 	}
@@ -512,7 +627,7 @@ func (s *Server) handleTunableSet(w http.ResponseWriter, r *http.Request) {
 		switch req.Key {
 		case "bite_off_enabled":
 			if req.Value != "0" && req.Value != "1" {
-				httpError(w, 400, "咬断线组开关只能为 0 或 1")
+				httpError(w, 400, apiMessage("admin.api.bite_off_binary"))
 				return
 			}
 		case "bite_off_species":
@@ -521,18 +636,18 @@ func (s *Server) handleTunableSet(w http.ResponseWriter, r *http.Request) {
 		default:
 			v, err := strconv.ParseFloat(strings.TrimSpace(req.Value), 64)
 			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-				httpError(w, 400, "咬断线组参数必须是非负数字")
+				httpError(w, 400, apiMessage("admin.api.bite_off_nonnegative"))
 				return
 			}
 			switch req.Key {
 			case "bite_off_over_pct", "bite_off_under_pct":
 				if v > 100 {
-					httpError(w, 400, "咬断概率必须在 0 ~ 100 之间")
+					httpError(w, 400, apiMessage("admin.api.bite_probability_range"))
 					return
 				}
 			case "bite_off_sprint_seconds":
 				if v < 1 || v > 120 {
-					httpError(w, 400, "冲刺判定间隔必须在 1 ~ 120 秒之间")
+					httpError(w, 400, apiMessage("admin.api.sprint_interval_range"))
 					return
 				}
 			}
@@ -541,30 +656,30 @@ func (s *Server) handleTunableSet(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(req.Key, "skill_gain_pct_") {
 		v, err := strconv.ParseFloat(strings.TrimSpace(req.Value), 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
-			httpError(w, 400, "技能升级概率必须在 0 ~ 100 之间（0=原版）")
+			httpError(w, 400, apiMessage("admin.api.skill_probability_range"))
 			return
 		}
 	}
 	if strings.HasPrefix(req.Key, "two_stage_daily_") || strings.HasPrefix(req.Key, "two_stage_baited_") {
 		v, err := strconv.ParseFloat(req.Value, 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-			httpError(w, 400, "两档制权重必须是非负数字")
+			httpError(w, 400, apiMessage("admin.api.two_stage_nonnegative"))
 			return
 		}
 	}
 	if req.Key == "event_branches" {
 		if err := validateEventBranches(req.Value); err != nil {
-			httpError(w, 400, err.Error())
+			httpError(w, 400, err)
 			return
 		}
 	}
 	if req.Key == "event_stage_gifts" {
 		if err := validateEventStageGifts(req.Value); err != nil {
-			httpError(w, 400, err.Error())
+			httpError(w, 400, err)
 			return
 		}
 		if err := s.validateEventStageGiftItems(r.Context(), req.Value); err != nil {
-			httpError(w, 400, err.Error())
+			httpError(w, 400, err)
 			return
 		}
 	}
@@ -574,14 +689,12 @@ func (s *Server) handleTunableSet(w http.ResponseWriter, r *http.Request) {
 	if rng, ok := reelWearTunableRanges[req.Key]; ok {
 		v, err := strconv.ParseFloat(strings.TrimSpace(req.Value), 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < rng.min || v > rng.max {
-			httpError(w, 400, fmt.Sprintf("该参数必须在 %s ~ %s 之间（下限低于精度门槛会静默失效）",
-				strconv.FormatFloat(rng.min, 'g', -1, 64),
-				strconv.FormatFloat(rng.max, 'g', -1, 64)))
+			httpError(w, 400, apiMessage("admin.api.parameter_range", map[string]any{"v0": strconv.FormatFloat(rng.min, 'g', -1, 64), "v1": strconv.FormatFloat(rng.max, 'g', -1, 64)}))
 			return
 		}
 	}
 	if err := s.db.TunableSet(r.Context(), req.Key, req.Value, adminOf(r)); err != nil {
-		httpError(w, 500, err.Error())
+		httpError(w, 500, err)
 		return
 	}
 	aw := adminWrite{admin: adminOf(r)}
@@ -592,7 +705,7 @@ func (s *Server) handleTunableSet(w http.ResponseWriter, r *http.Request) {
 	if req.Value == "1" {
 		if peer := eventSwitchPeer(req.Key); peer != "" {
 			if err := s.db.TunableSet(r.Context(), peer, "0", adminOf(r)); err != nil {
-				httpError(w, 500, err.Error())
+				httpError(w, 500, err)
 				return
 			}
 			aw.audit("tunable", peer, "0")
@@ -628,7 +741,7 @@ func spawnModeFor(t map[string]string) string {
 func (s *Server) handleBiteModeGet(w http.ResponseWriter, r *http.Request) {
 	t, err := s.db.TunableList(r.Context())
 	if err != nil {
-		httpError(w, 500, err.Error())
+		httpError(w, 500, err)
 		return
 	}
 	writeJSON(w, map[string]any{"mode": store.BiteModeFor(t)})
@@ -639,15 +752,15 @@ func (s *Server) handleBiteModeSet(w http.ResponseWriter, r *http.Request) {
 		Mode string `json:"mode"`
 	}
 	if err := readJSON(r, &req); err != nil {
-		httpError(w, 400, "参数错误")
+		httpError(w, 400, apiMessage("admin.api.invalid_parameters"))
 		return
 	}
 	if req.Mode != "legacy" && req.Mode != "realistic" {
-		httpError(w, 400, "鱼汛模式只能是 legacy 或 realistic")
+		httpError(w, 400, apiMessage("admin.api.bite_mode"))
 		return
 	}
 	if err := s.db.BiteModeSet(r.Context(), req.Mode, adminOf(r)); err != nil {
-		httpError(w, 500, err.Error())
+		httpError(w, 500, err)
 		return
 	}
 	aw := adminWrite{admin: adminOf(r)}
@@ -663,7 +776,7 @@ func (s *Server) handleBiteModeSet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSpawnModeGet(w http.ResponseWriter, r *http.Request) {
 	t, err := s.db.TunableList(r.Context())
 	if err != nil {
-		httpError(w, 500, err.Error())
+		httpError(w, 500, err)
 		return
 	}
 	writeJSON(w, map[string]any{"mode": spawnModeFor(t)})
@@ -674,17 +787,17 @@ func (s *Server) handleSpawnModeSet(w http.ResponseWriter, r *http.Request) {
 		Mode string `json:"mode"`
 	}
 	if err := readJSON(r, &req); err != nil {
-		httpError(w, 400, "参数错误")
+		httpError(w, 400, apiMessage("admin.api.invalid_parameters"))
 		return
 	}
 	switch req.Mode {
 	case "grade_ratio", "fish_hunt", "two_stage":
 	default:
-		httpError(w, 400, "发鱼模式只能是 grade_ratio、fish_hunt 或 two_stage")
+		httpError(w, 400, apiMessage("admin.api.spawn_mode"))
 		return
 	}
 	if err := s.db.SpawnModeSet(r.Context(), req.Mode, adminOf(r)); err != nil {
-		httpError(w, 500, err.Error())
+		httpError(w, 500, err)
 		return
 	}
 	aw := adminWrite{admin: adminOf(r)}
@@ -704,17 +817,17 @@ func (s *Server) handleSkillGainModeSet(w http.ResponseWriter, r *http.Request) 
 		Mode string `json:"mode"`
 	}
 	if err := readJSON(r, &req); err != nil {
-		httpError(w, 400, "参数错误")
+		httpError(w, 400, apiMessage("admin.api.invalid_parameters"))
 		return
 	}
 	switch req.Mode {
 	case "native", "fixed100", "custom":
 	default:
-		httpError(w, 400, "技能升级概率模式只能是 native、fixed100 或 custom")
+		httpError(w, 400, apiMessage("admin.api.skill_mode"))
 		return
 	}
 	if err := s.db.SkillGainModeSet(r.Context(), req.Mode, adminOf(r)); err != nil {
-		httpError(w, 500, err.Error())
+		httpError(w, 500, err)
 		return
 	}
 	aw := adminWrite{admin: adminOf(r)}
@@ -730,17 +843,20 @@ func (s *Server) handleSkillGainModeSet(w http.ResponseWriter, r *http.Request) 
 // ---- 玩家管理 ----
 
 type playerRow struct {
-	UID         int64   `json:"uid"`
-	Name        string  `json:"name"`
-	Level       int64   `json:"level"`
-	XP          int64   `json:"xp"`
-	Silver      int64   `json:"silver"`
-	Gold        int64   `json:"gold"`
-	Bank        int64   `json:"bank"`
-	Banned      bool    `json:"banned"`
-	Online      bool    `json:"online"`
-	OnlineKnown bool    `json:"online_known"`
-	Updated     float64 `json:"updated_ts"`
+	UID             int64   `json:"uid"`
+	Name            string  `json:"name"`
+	Level           int64   `json:"level"`
+	XP              int64   `json:"xp"`
+	Silver          int64   `json:"silver"`
+	Gold            int64   `json:"gold"`
+	Bank            int64   `json:"bank"`
+	Banned          bool    `json:"banned"`
+	Online          bool    `json:"online"`
+	OnlineKnown     bool    `json:"online_known"`
+	Updated         float64 `json:"updated_ts"`
+	AccountUsername string  `json:"account_username,omitempty"`
+	AccountStatus   string  `json:"account_status,omitempty"`
+	AccountNote     string  `json:"account_note,omitempty"`
 }
 
 func (s *Server) handlePlayers(w http.ResponseWriter, r *http.Request) {
@@ -749,15 +865,15 @@ func (s *Server) handlePlayers(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	rows := make([]playerRow, 0)
 	var err error
+	const selectCols = `SELECT p.uid, p.name, p.level, p.xp, p.silver, p.gold, p.bank, COALESCE(p.banned,0), COALESCE(p.updated_ts,0), COALESCE(a.username,''), COALESCE(a.status,''), COALESCE(a.note,'') FROM profile p LEFT JOIN gw_account a ON a.userid = p.uid`
 	if q == "" {
-		err = queryPlayers(ctx, s.db, &rows,
-			`SELECT uid, name, level, xp, silver, gold, bank, COALESCE(banned,0), COALESCE(updated_ts,0) FROM profile ORDER BY uid LIMIT 100`)
+		err = queryPlayers(ctx, s.db, &rows, selectCols+` ORDER BY p.uid LIMIT 100`)
 	} else {
 		err = queryPlayers(ctx, s.db, &rows,
-			`SELECT uid, name, level, xp, silver, gold, bank, COALESCE(banned,0), COALESCE(updated_ts,0) FROM profile WHERE CAST(uid AS TEXT)=? OR name LIKE '%'||?||'%' ORDER BY uid LIMIT 100`, q, q)
+			selectCols+` WHERE CAST(p.uid AS TEXT)=? OR p.name LIKE '%'||?||'%' OR COALESCE(a.username,'') LIKE '%'||?||'%' OR COALESCE(a.note,'') LIKE '%'||?||'%' ORDER BY p.uid LIMIT 100`, q, q, q, q)
 	}
 	if err != nil {
-		httpError(w, 500, err.Error())
+		httpError(w, 500, err)
 		return
 	}
 	online := s.onlineUIDs(ctx)
@@ -808,7 +924,7 @@ func queryPlayers(ctx context.Context, db *store.DB, out *[]playerRow, q string,
 	for rows.Next() {
 		var p playerRow
 		var banned int64
-		if err := rows.Scan(&p.UID, &p.Name, &p.Level, &p.XP, &p.Silver, &p.Gold, &p.Bank, &banned, &p.Updated); err != nil {
+		if err := rows.Scan(&p.UID, &p.Name, &p.Level, &p.XP, &p.Silver, &p.Gold, &p.Bank, &banned, &p.Updated, &p.AccountUsername, &p.AccountStatus, &p.AccountNote); err != nil {
 			return err
 		}
 		p.Banned = banned != 0
@@ -823,13 +939,22 @@ func (s *Server) handlePlayerDetail(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	p, err := s.db.GetProfile(ctx, uid)
 	if err != nil {
-		httpError(w, 404, "玩家不存在")
+		httpError(w, 404, apiMessage("admin.api.player_missing"))
 		return
 	}
 	items, _ := s.db.ListPlayerItemsAdmin(ctx, uid)
 	keepnet, _ := s.db.KeepnetList(ctx, uid)
 	mails, _ := s.db.MailList(ctx, uid, false)
 	skills, _ := s.db.ListPlayerSkillsAdmin(ctx, uid)
+	// The legacy panel consumes name; the SPA consumes the stable name_key.
+	type skillRow struct {
+		*store.AdminSkillView
+		Name string `json:"name"`
+	}
+	skillRows := make([]skillRow, 0, len(skills))
+	for _, skill := range skills {
+		skillRows = append(skillRows, skillRow{skill, adminText(defaultLang, skill.NameKey, map[string]any{"id": skill.SkillID})})
+	}
 	mailRows := make([]map[string]any, 0, len(mails))
 	for _, m := range mails {
 		mailRows = append(mailRows, map[string]any{
@@ -839,6 +964,11 @@ func (s *Server) handlePlayerDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	skillTotal, skillSpent, skillBonus, skillAvail := s.db.SkillPointsAvailable(ctx, uid)
 	happy, _ := s.db.GetHappyHourStatus(ctx, uid, time.Now())
+	var linkedAccount any
+	if acc, found, aerr := s.db.LookupAccountByUserid(ctx, uid); aerr == nil && found && acc != nil {
+		v := newAccountView(*acc, true, p.Name, p.Level)
+		linkedAccount = v
+	}
 	writeJSON(w, map[string]any{
 		"uid": p.UID, "name": p.Name, "level": p.Level, "xp": p.XP,
 		"silver": p.Silver, "gold": p.Gold, "bank": p.Bank,
@@ -847,10 +977,11 @@ func (s *Server) handlePlayerDetail(w http.ResponseWriter, r *http.Request) {
 		"stars":             p.Stars, "email": p.Email,
 		"role": p.Role, "banned": p.Banned,
 		"item_count": len(items), "keepnet_count": len(keepnet), "mail_count": len(mails),
-		"items": items, "keepnet": keepnet, "mails": mailRows, "skills": skills,
+		"items": items, "keepnet": keepnet, "mails": mailRows, "skills": skillRows,
 		"skill_total": skillTotal, "skill_spent": skillSpent,
 		"skill_bonus": skillBonus, "available_points": skillAvail,
 		"happy_hour": happy,
+		"account":    linkedAccount,
 	})
 }
 
@@ -867,14 +998,14 @@ func (s *Server) handlePlayerUpdate(w http.ResponseWriter, r *http.Request) {
 		MembershipExp *int64  `json:"membership_exp"`
 	}
 	if err := readJSON(r, &req); err != nil || req.UID == 0 {
-		httpError(w, 400, "参数错误")
+		httpError(w, 400, apiMessage("admin.api.invalid_parameters"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	p, err := s.db.GetProfile(ctx, req.UID)
 	if err != nil {
-		httpError(w, 404, "玩家不存在")
+		httpError(w, 404, apiMessage("admin.api.player_missing"))
 		return
 	}
 	apply := func(cur int64, nv *int64) int64 {
@@ -898,7 +1029,7 @@ func (s *Server) handlePlayerUpdate(w http.ResponseWriter, r *http.Request) {
 			exp = 0
 		}
 		if membership < 0 || membership > 2 || (membership == 1 && (exp <= time.Now().Unix() || exp > 253402300799)) {
-			httpError(w, 400, "请选择有效的会员类型和到期时间")
+			httpError(w, 400, apiMessage("admin.api.membership_invalid"))
 			return
 		}
 	}
@@ -910,7 +1041,7 @@ func (s *Server) handlePlayerUpdate(w http.ResponseWriter, r *http.Request) {
 		apply(p.Silver, req.Silver), apply(p.Gold, req.Gold), apply(p.Bank, req.Bank),
 		membership, exp, float64(time.Now().Unix()), req.UID)
 	if err != nil {
-		httpError(w, 500, err.Error())
+		httpError(w, 500, err)
 		return
 	}
 	detail, _ := json.Marshal(req)
@@ -932,14 +1063,14 @@ func (s *Server) handleGrantItem(w http.ResponseWriter, r *http.Request) {
 		Qty    int64  `json:"qty"`
 	}
 	if err := readJSON(r, &req); err != nil || req.UID == 0 || req.ItemID == "" {
-		httpError(w, 400, "参数错误")
+		httpError(w, 400, apiMessage("admin.api.invalid_parameters"))
 		return
 	}
 	if req.Qty <= 0 {
 		req.Qty = 1
 	}
 	if err := gameserver.ValidateCouponGrantQty(r.Context(), s.db, req.ItemID, req.Qty); err != nil {
-		httpError(w, 400, err.Error())
+		httpError(w, 400, err)
 		return
 	}
 	aw := adminWrite{admin: adminOf(r)}
@@ -966,15 +1097,15 @@ func (s *Server) handleFishTVTest(w http.ResponseWriter, r *http.Request) {
 		Text    string `json:"text"`
 	}
 	if err := readJSON(r, &req); err != nil {
-		httpError(w, 400, "参数错误")
+		httpError(w, 400, apiMessage("admin.api.invalid_parameters"))
 		return
 	}
 	if req.Channel < 24 || req.Channel > 31 {
-		httpError(w, 400, "channel 取值 24..31")
+		httpError(w, 400, apiMessage("admin.api.channel_range"))
 		return
 	}
 	if req.Kind < -36 || req.Kind > 36 {
-		httpError(w, 400, "kind 取值 -36..36")
+		httpError(w, 400, apiMessage("admin.api.kind_range"))
 		return
 	}
 	aw := adminWrite{admin: adminOf(r)}
@@ -993,12 +1124,51 @@ func (s *Server) handleKick(w http.ResponseWriter, r *http.Request) {
 		UID int64 `json:"uid"`
 	}
 	if err := readJSON(r, &req); err != nil || req.UID == 0 {
-		httpError(w, 400, "参数错误")
+		httpError(w, 400, apiMessage("admin.api.invalid_parameters"))
 		return
 	}
 	aw := adminWrite{admin: adminOf(r)}
-	aw.push(mustJSON(map[string]any{"op": "kick", "uid": req.UID}))
+	var revoked []string
+	aw.exec(func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		revoked, err = s.db.RevokePlayerTokensTx(ctx, tx, req.UID)
+		if err != nil {
+			return err
+		}
+		return s.db.QueuePushTx(ctx, tx, mustJSON(map[string]any{
+			"op": "kick", "uid": req.UID, "reason": "admin_kick",
+			"revoked_token_hashes": revokedTokenHashes(revoked),
+		}))
+	})
 	aw.audit("kick", strconv.FormatInt(req.UID, 10), "")
+	if !s.commitAdmin(r.Context(), w, aw) {
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+// handleHappyHourReset 把玩家恢复到当天首次登录、尚未激活欢乐时光的状态。
+// 实际清理由 gameserver 消费队列指令完成，这样在线会话能同步刷新 307。
+func (s *Server) handleHappyHourReset(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		UID int64 `json:"uid"`
+	}
+	if err := readJSON(r, &req); err != nil || req.UID <= 0 {
+		httpError(w, 400, apiMessage("admin.api.invalid_parameters"))
+		return
+	}
+	if _, err := s.db.GetProfile(r.Context(), req.UID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			httpError(w, http.StatusNotFound, apiMessage("admin.api.player_missing"))
+			return
+		}
+		s.log.l.Error("读取玩家档案失败", "uid", req.UID, "err", err)
+		httpError(w, http.StatusInternalServerError, apiMessage("admin.api.profile_read_failed"))
+		return
+	}
+	aw := adminWrite{admin: adminOf(r)}
+	aw.push(mustJSON(map[string]any{"op": "reset_happy_hour", "uid": req.UID}))
+	aw.audit("happy_hour_reset", strconv.FormatInt(req.UID, 10), "恢复为当天未激活")
 	if !s.commitAdmin(r.Context(), w, aw) {
 		return
 	}
@@ -1011,25 +1181,145 @@ func (s *Server) handleBan(w http.ResponseWriter, r *http.Request) {
 		Banned bool  `json:"banned"`
 	}
 	if err := readJSON(r, &req); err != nil || req.UID == 0 {
-		httpError(w, 400, "参数错误")
-		return
-	}
-	if err := s.db.SetBanned(r.Context(), req.UID, req.Banned); err != nil {
-		httpError(w, 500, err.Error())
+		httpError(w, 400, apiMessage("admin.api.invalid_parameters"))
 		return
 	}
 	aw := adminWrite{admin: adminOf(r)}
-	aw.markBusinessApplied()
+	var revoked []string
+	aw.exec(func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		revoked, err = s.db.SetBannedTx(ctx, tx, req.UID, req.Banned)
+		if err != nil || !req.Banned {
+			return err
+		}
+		return s.db.QueuePushTx(ctx, tx, mustJSON(map[string]any{
+			"op": "kick", "uid": req.UID, "reason": "banned",
+			"revoked_token_hashes": revokedTokenHashes(revoked),
+		}))
+	})
 	action := "unban"
 	if req.Banned {
 		action = "ban"
-		aw.push(mustJSON(map[string]any{"op": "kick", "uid": req.UID}))
 	}
 	aw.audit(action, strconv.FormatInt(req.UID, 10), "")
 	if !s.commitAdmin(r.Context(), w, aw) {
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})
+}
+
+func revokedTokenHashes(tokens []string) []string {
+	out := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		sum := sha256.Sum256([]byte(token))
+		out = append(out, hex.EncodeToString(sum[:]))
+	}
+	return out
+}
+
+var errPlayerDeleteUnconfirmed = errors.New("服务器尚未确认删除完成")
+
+// handlePlayerDelete 删除玩家档案。会话关闭与逐表删除必须由 gameserver 执行，
+// 这里只投递指令并等待 profile 消失；超时不代表指令没入队，所以错误文案要求
+// 管理员刷新核对，而不是提示重复提交。
+//
+// 当前后台只部署配置里的管理员账号，因此删除档案对登录后的管理会话开放；
+// 若将来引入普通操作角色，再在这里补权限判定。
+func (s *Server) handlePlayerDelete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		UID int64 `json:"uid"`
+	}
+	if err := readJSON(r, &req); err != nil || req.UID <= 0 {
+		httpError(w, 400, apiMessage("admin.api.invalid_parameters"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	p, err := s.db.GetProfile(ctx, req.UID)
+	if err != nil {
+		// 只有「档案不存在」才是 404；数据库故障、超时必须报 500，不能误导管理员。
+		if errors.Is(err, sql.ErrNoRows) {
+			httpError(w, http.StatusNotFound, apiMessage("admin.api.player_missing"))
+			return
+		}
+		s.log.l.Error("读取玩家档案失败", "uid", req.UID, "err", err)
+		httpError(w, http.StatusInternalServerError, apiMessage("admin.api.profile_read_failed"))
+		return
+	}
+	admin := adminOf(r)
+	aw := adminWrite{admin: admin}
+	aw.push(mustJSON(map[string]any{"op": "delete_profile", "uid": req.UID, "admin": admin}))
+	aw.audit("delete_player", strconv.FormatInt(req.UID, 10), p.Name)
+	if !s.commitAdmin(ctx, w, aw) {
+		return
+	}
+	// 投递与等待用两个独立上下文：commitAdmin 慢时不能吃掉等待窗口。
+	waitCtx, waitCancel := context.WithTimeout(r.Context(), s.deleteWait+2*time.Second)
+	defer waitCancel()
+	confirmed, err := s.waitPlayerDeleted(waitCtx, req.UID, p.CreatedTS)
+	if err != nil {
+		s.log.l.Warn("玩家档案删除未确认", "uid", req.UID, "err", err)
+		// 只有「等待窗口内未确认」才是 504（指令可能稍后执行）；轮询期间的存储
+		// 故障按 500 返回，避免把数据库错误报成网关超时。
+		if !errors.Is(err, errPlayerDeleteUnconfirmed) &&
+			!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			httpError(w, http.StatusInternalServerError, apiMessage("admin.api.delete_confirmation_failed", map[string]any{"v0": err.Error()}))
+			return
+		}
+		httpError(w, http.StatusGatewayTimeout, apiMessage("admin.api.delete_pending"))
+		return
+	}
+	// 前面的 delete_player 表示「指令已受理」；档案消失后再补一条完成态审计。
+	// gameserver 删除成功后也会写同一条（504 / 延迟完成场景），store 负责去重。
+	if confirmed {
+		if aerr := s.writePlayerDeleteDoneAudit(aw.admin, strconv.FormatInt(req.UID, 10), p.Name); aerr != nil {
+			s.log.l.Warn("玩家档案删除完成审计写入失败", "uid", req.UID, "err", aerr)
+		}
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+// writePlayerDeleteDoneAudit 写完成态审计。
+// 用独立的短超时上下文：客户端在确认后立刻断开时请求 ctx 会被取消，审计不能跟着丢。
+// 去重条件由 store 统一维护：每个受理的删除请求最多一条完成记录，UID 复用时
+// 第二次删除仍会新增；gameserver 删除成功后也会写同一条，先写者生效。
+func (s *Server) writePlayerDeleteDoneAudit(admin, target, detail string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return s.db.WritePlayerDeleteDoneAudit(ctx, admin, target, detail)
+}
+
+// waitPlayerDeleted 轮询「受理时的原档案」是否已消失，返回是否确认完成。
+// 只看 profile 是否存在会把「删除后玩家立刻重登建号」误报成超时：重登由
+// EnsureLoginProfile 清墓碑并建全新档案，因此还要比较受理时记下的 created_ts。
+func (s *Server) waitPlayerDeleted(ctx context.Context, uid int64, createdTS float64) (bool, error) {
+	if s.deleteWait <= 0 {
+		return false, errPlayerDeleteUnconfirmed
+	}
+	deadline := time.Now().Add(s.deleteWait)
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-ticker.C:
+			cur, err := s.db.GetProfile(ctx, uid)
+			if errors.Is(err, sql.ErrNoRows) {
+				return true, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			if cur.CreatedTS != createdTS {
+				// 原档案已删，当前是玩家重登后新建的档案；删除本身已成功。
+				return true, nil
+			}
+			if time.Now().After(deadline) {
+				return false, errPlayerDeleteUnconfirmed
+			}
+		}
+	}
 }
 
 // handleAbout 返回 README.md，供管理后台「关于」页展示。
@@ -1049,12 +1339,12 @@ func (s *Server) handleAbout(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleReleaseNotes(w http.ResponseWriter, r *http.Request) {
 	path, err := s.findReleaseNotes()
 	if err != nil {
-		httpError(w, http.StatusNotFound, err.Error())
+		httpError(w, http.StatusNotFound, err)
 		return
 	}
 	content, err := readLocalTextFile(path)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "读取发布说明失败: "+err.Error())
+		httpError(w, http.StatusInternalServerError, apiMessage("admin.api.release_read_failed", map[string]any{"v0": err.Error()}))
 		return
 	}
 	writeJSON(w, map[string]string{
@@ -1067,13 +1357,13 @@ func (s *Server) findReleaseNotes() (string, error) {
 	if s.releaseNotesPath != "" {
 		info, err := os.Stat(s.releaseNotesPath)
 		if err != nil || info.IsDir() {
-			return "", fmt.Errorf("未找到 %s；请从完整发布包启动，或先执行打包流程", releaseNotesFilename)
+			return "", apiMessage("admin.api.release_file_missing", map[string]any{"v0": releaseNotesFilename})
 		}
 		return s.releaseNotesPath, nil
 	}
 	path, err := findLocalFile(releaseNotesFilename)
 	if err != nil {
-		return "", fmt.Errorf("未找到 %s；请从完整发布包启动，或先执行打包流程", releaseNotesFilename)
+		return "", apiMessage("admin.api.release_file_missing", map[string]any{"v0": releaseNotesFilename})
 	}
 	return path, nil
 }
@@ -1106,7 +1396,7 @@ func findLocalFile(name string) (string, error) {
 			return path, nil
 		}
 	}
-	return "", fmt.Errorf("未找到 %s", name)
+	return "", apiMessage("admin.api.file_missing", map[string]any{"v0": name})
 }
 
 func readLocalTextFile(path string) (string, error) {
@@ -1115,7 +1405,7 @@ func readLocalTextFile(path string) (string, error) {
 		return "", err
 	}
 	if info.Size() > 4<<20 {
-		return "", fmt.Errorf("文件超过 4 MiB")
+		return "", apiMessage("admin.api.file_large")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -1131,7 +1421,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	}
 	entries, err := s.db.AuditList(r.Context(), limit)
 	if err != nil {
-		httpError(w, 500, err.Error())
+		httpError(w, 500, err)
 		return
 	}
 	if entries == nil {
@@ -1156,10 +1446,32 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func httpError(w http.ResponseWriter, code int, msg string) {
+func httpError(w http.ResponseWriter, code int, message any) {
+	payload := map[string]any{"error": fmt.Sprint(message)}
+	var validation *store.ValidationError
+	if err, ok := message.(error); ok && errors.As(err, &validation) {
+		if key := storeValidationKeys[validation.Code]; key != "" {
+			variables := make(map[string]any, len(validation.Args))
+			for i, value := range validation.Args {
+				variables[fmt.Sprintf("v%d", i)] = value
+			}
+			payload["error_key"] = key
+			payload["error_vars"] = variables
+		}
+	}
+	var localized localizedMessage
+	if err, ok := message.(error); ok && errors.As(err, &localized) {
+		payload["error_key"] = localized.Key
+		payload["error_vars"] = localized.Variables
+	}
+	var attachments mailValidationErrors
+	if err, ok := message.(error); ok && errors.As(err, &attachments) {
+		// Keep diagnostics separate: an item ID can contain the display separator.
+		payload["error_messages"] = []string(attachments)
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 func mustJSON(v any) string {

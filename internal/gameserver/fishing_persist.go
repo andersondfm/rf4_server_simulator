@@ -168,16 +168,17 @@ func rolledFishToStore(f *RolledFish) *store.FishingFish {
 		HookConfirmed: f.HookConfirmed,
 		HuntStage:     f.HuntStage, HuntStageKnown: f.HuntStageKnown,
 		HappyHour: f.HappyHour, HappyHourKnown: f.HappyHourKnown,
-		FishGUID: f.FishGUID,
-		Species:  f.Species,
-		Grade:    f.Grade,
-		WeightG:  f.WeightG,
-		LengthM:  f.LengthM,
-		XP:       f.XP,
-		Silver:   f.Silver,
-		LocLevel: f.LocLevel,
-		NamedID:  f.NamedID,
-		Name:     f.Name,
+		FishGUID:   f.FishGUID,
+		Species:    f.Species,
+		Grade:      f.Grade,
+		WeightG:    f.WeightG,
+		LengthM:    f.LengthM,
+		XP:         f.XP,
+		Silver:     f.Silver,
+		LocLevel:   f.LocLevel,
+		LocChannel: f.LocChannel,
+		NamedID:    f.NamedID,
+		Name:       f.Name,
 
 		QualBaitID:       f.QualBait.ID,
 		QualBaitCat:      f.QualBait.Cat,
@@ -209,16 +210,17 @@ func rolledFishFromStore(f *store.FishingFish) *RolledFish {
 		HookConfirmed: f.HookConfirmed,
 		HuntStage:     f.HuntStage, HuntStageKnown: f.HuntStageKnown,
 		HappyHour: f.HappyHour, HappyHourKnown: f.HappyHourKnown,
-		FishGUID: f.FishGUID,
-		Species:  f.Species,
-		Grade:    f.Grade,
-		WeightG:  f.WeightG,
-		LengthM:  f.LengthM,
-		XP:       f.XP,
-		Silver:   f.Silver,
-		LocLevel: f.LocLevel,
-		NamedID:  f.NamedID,
-		Name:     f.Name,
+		FishGUID:   f.FishGUID,
+		Species:    f.Species,
+		Grade:      f.Grade,
+		WeightG:    f.WeightG,
+		LengthM:    f.LengthM,
+		XP:         f.XP,
+		Silver:     f.Silver,
+		LocLevel:   f.LocLevel,
+		LocChannel: f.LocChannel,
+		NamedID:    f.NamedID,
+		Name:       f.Name,
 
 		QualBait: qualificationBait{
 			ID:       f.QualBaitID,
@@ -274,7 +276,12 @@ func (s *Server) resumeFishingState(st *FishState) {
 		st.mu.Unlock()
 		return
 	}
-	if st.PushSent || st.biteTimer != nil {
+	if st.PushSent {
+		// 走到这里 Pending 已为空（上一分支已返回），PushSent 只可能是迟到
+		// 14/12 f0=6 留下的非法残留。不清掉它，恢复后的竿永远等不到下一尾。
+		st.PushSent = false
+	}
+	if st.biteTimer != nil {
 		st.mu.Unlock()
 		return
 	}

@@ -6,6 +6,11 @@ if [[ ! "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
   echo "usage: $0 <40-character-commit-sha>" >&2
   exit 2
 fi
+OFCL_PACKAGE="${OFCL_PACKAGE:-${2:-}}"
+if [[ -z "${OFCL_PACKAGE}" || ! -f "${OFCL_PACKAGE}" ]]; then
+  echo "OFCL_PACKAGE is required (argument 2 or environment)" >&2
+  exit 2
+fi
 
 SHORT_SHA="${COMMIT_SHA:0:7}"
 BUILD_TS="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -50,12 +55,10 @@ mkdir -p "${STAGE}/bin" "${STAGE}/certs"
 
 echo "Building ${VERSION} from ${COMMIT_SHA}"
 LDFLAGS="-s -w -X 'rf4server/internal/buildinfo.Version=${VERSION}' -X 'rf4server/internal/buildinfo.BuildTs=${BUILD_NUM_TS}' -X 'rf4server/internal/buildinfo.GitCommit=${SHORT_SHA}' -X 'rf4server/internal/buildinfo.SourceDir=${ROOT}'"
-for command in gateway gameserver seed; do
+for command in gateway gameserver admin seed; do
   GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" \
     -o "${STAGE}/bin/${command}.exe" "./cmd/${command}"
 done
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS} -H=windowsgui" \
-  -o "${STAGE}/bin/launcher.exe" ./cmd/launcher
 
 if [[ "${WITH_OFFLINE_TOOLS:-0}" == "1" ]]; then
   for command in import-character local-membership; do
@@ -79,6 +82,7 @@ sed \
   config.example.yaml > "${STAGE}/config.yaml"
 
 python3 tools/stage_preview.py "${STAGE}"
+bash .github/scripts/stage-ofcl-package.sh "${OFCL_PACKAGE}" "${STAGE}"
 
 # 制品内自带的 version.json：结构与仓库根完全一致（schema/stable/preview），
 # 只把本次构建写进 preview 通道，根文件里另一个通道原样带过去。
@@ -109,37 +113,7 @@ with open(dst, "w", encoding="utf-8") as f:
     f.write("\n")
 PY
 
-cat > "${STAGE}/快速开始.txt" <<EOF
-rf4_server_simulator ${VERSION} 快速开始
-
-Commit: ${COMMIT_SHA}
-支持客户端版本：4.0.25034
-
-1. 安装证书
-   双击 certs\server.crt，选择“安装证书”。
-   证书存储位置选择“当前用户”或“本地计算机”。
-   将证书放入“受信任的根证书颁发机构”。
-   本证书仅用于本机测试，请勿用于公网服务。
-
-2. 修改 hosts
-   以管理员权限编辑：
-   C:\Windows\System32\drivers\etc\hosts
-   添加：
-   127.0.0.1 api.rf4game.ru
-   127.0.0.1 api.rf4game.com
-
-3. 启动
-   双击“启动服务器.cmd”，或运行 bin\launcher.exe。
-   统一控制中心：http://127.0.0.1:9500（运行控制 + 管理后台）
-   初始管理员：admin / admin123
-
-4. 注意
-   - 首次启动会自动创建 data 目录并导入静态数据。
-   - 不要上传或分享 config.yaml、certs、data。
-   - Preview 版本基于 main 分支当前提交构建，仅供测试。
-EOF
-
-printf '@echo off\r\ncd /d "%%~dp0"\r\nstart "" "bin\\launcher.exe"\r\n' > "${STAGE}/启动服务器.cmd"
+bash .github/scripts/stage-windows-quickstart.sh "${STAGE}" "${VERSION}" "${COMMIT_SHA}" preview
 
 cat > "${RELEASE_NOTES}" <<EOF
 # rf4_server_simulator ${VERSION}
@@ -153,11 +127,12 @@ cat > "${RELEASE_NOTES}" <<EOF
 ## 包内内容
 
 - Windows x64 可执行程序与 launcher
+- 自动嵌入的 OFCL 客户端工具（launcher / join / join-config-key）
 - config.yaml 和 config.example.yaml
 - server_data 静态资产
 - certs 本地开发证书
 - README、LICENSE、docs
-- 快速开始.txt、启动服务器.cmd
+- 快速开始.txt、启动服务器.cmd、加入服务器.cmd
 - version.json（结构同仓库根：本次构建写进 preview 通道）
 
 ## 问题反馈
@@ -170,11 +145,6 @@ cat > "${RELEASE_NOTES}" <<EOF
 $(git log --invert-grep --grep='^chore(release):' -20 --format='- @%h %s')
 EOF
 cp "${RELEASE_NOTES}" "${STAGE}/发布说明.md"
-
-if [[ -e "${STAGE}/bin/admin.exe" ]]; then
-  echo "refusing to package standalone admin.exe; admin is embedded in launcher" >&2
-  exit 1
-fi
 
 if find "${STAGE}" -type f \( -name 'rf4server.db' -o -name '*.db-wal' -o -name '*.db-shm' \) | grep -q .; then
   echo "refusing to package runtime save files" >&2

@@ -2,7 +2,9 @@ package gameserver
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -840,38 +842,44 @@ func registerMailHandlers(d *Dispatch) {
 //
 // 指令：{"op":"kick","uid":N} / {"op":"grant_item","uid":N,"item_id":"x","qty":1}
 //       {"op":"send_mail","uid":N,"text":"..","items":[{item_id,qty}]}
+//       {"op":"delete_profile","uid":N,"admin":".."}
 //       {"op":"broadcast","text":".."}
 
 // AdminCommand 表示管理后台投递的指令。
 type AdminCommand struct {
-	Op           string              `json:"op"`
-	UID          int64               `json:"uid,omitempty"`
-	ItemID       string              `json:"item_id,omitempty"`
-	Qty          int64               `json:"qty,omitempty"`
-	Text         string              `json:"text,omitempty"`
-	Items        []store.MailItem    `json:"items,omitempty"`
-	GUIDs        []string            `json:"guids,omitempty"`
-	Keepnet      *store.KeepnetEntry `json:"keepnet,omitempty"`
-	KeepnetGUIDs []string            `json:"keepnet_guids,omitempty"`
-	MailIDs      []string            `json:"mail_ids,omitempty"`    // delete_mail：要删除的邮件 id（十进制字符串或 GUID）
-	Species      string              `json:"species,omitempty"`     // arm_fish：鱼种（空=默认池随机）
-	WeightG      int64               `json:"weight_g,omitempty"`    // arm_fish：克重（空=默认池范围内）
-	Grade        int64               `json:"grade,omitempty"`       // 兼容旧指令；实际档位按结算尺和重量计算。
-	Channel      int64               `json:"channel,omitempty"`     // fish_tv_test：聊天推送通道 24..31
-	Kind         int64               `json:"kind,omitempty"`        // fish_tv_test：401.f0 消息类型；负值为参数位探测
-	KVShape      int64               `json:"kv_shape,omitempty"`    // fish_tv_test：401.f4 模板 KV 形状或外层参数探测编号
-	AchID        int64               `json:"ach_id,omitempty"`      // achievement_push_test：成就 id
-	NotifyType   int64               `json:"notify_type,omitempty"` // achievement_push_test：2/9 的 306.f0 取值
+	Op                 string              `json:"op"`
+	UID                int64               `json:"uid,omitempty"`
+	Reason             string              `json:"reason,omitempty"` // kick：断开原因（默认 admin_kick，封禁时为 banned）
+	RevokedTokenHashes []string            `json:"revoked_token_hashes,omitempty"`
+	Admin              string              `json:"admin,omitempty"`   // delete_profile：受理该请求的管理员，用于完成态审计
+	Attempt            int                 `json:"attempt,omitempty"` // delete_profile：执行失败后的重试次数
+	ItemID             string              `json:"item_id,omitempty"`
+	Qty                int64               `json:"qty,omitempty"`
+	Text               string              `json:"text,omitempty"`
+	Loc                string              `json:"loc,omitempty"` // rebuild_fish_active_zones：要重掷的水域
+	Items              []store.MailItem    `json:"items,omitempty"`
+	GUIDs              []string            `json:"guids,omitempty"`
+	Keepnet            *store.KeepnetEntry `json:"keepnet,omitempty"`
+	KeepnetGUIDs       []string            `json:"keepnet_guids,omitempty"`
+	MailIDs            []string            `json:"mail_ids,omitempty"`    // delete_mail：要删除的邮件 id（十进制字符串或 GUID）
+	Species            string              `json:"species,omitempty"`     // arm_fish：鱼种（空=默认池随机）
+	WeightG            int64               `json:"weight_g,omitempty"`    // arm_fish：克重（空=默认池范围内）
+	Grade              int64               `json:"grade,omitempty"`       // 兼容旧指令；实际档位按结算尺和重量计算。
+	Channel            int64               `json:"channel,omitempty"`     // fish_tv_test：聊天推送通道 24..31
+	Kind               int64               `json:"kind,omitempty"`        // fish_tv_test：401.f0 消息类型；负值为参数位探测
+	KVShape            int64               `json:"kv_shape,omitempty"`    // fish_tv_test：401.f4 模板 KV 形状或外层参数探测编号
+	AchID              int64               `json:"ach_id,omitempty"`      // achievement_push_test：成就 id
+	NotifyType         int64               `json:"notify_type,omitempty"` // achievement_push_test：2/9 的 306.f0 取值
 }
 
-// StartAdminSubscriber 轮询共享 SQLite 队列，每 2 秒处理一批管理指令。
+// StartAdminSubscriber 轮询共享 SQLite 队列，每 500ms 处理一批管理指令。
 func (s *Server) StartAdminSubscriber(db *store.DB, stop <-chan struct{}) {
 	if db == nil {
 		return
 	}
 	go func() {
 		ctx := context.Background()
-		ticker := time.NewTicker(2 * time.Second)
+		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
@@ -901,9 +909,79 @@ func (s *Server) execAdminCmd(cmd *AdminCommand) {
 	defer cancel()
 	switch cmd.Op {
 	case "kick":
+		reason := strings.TrimSpace(cmd.Reason)
+		if reason == "" {
+			reason = "admin_kick"
+		}
+		s.rememberRevokedGatewayTokens(cmd.RevokedTokenHashes, reason)
 		for _, sess := range s.sessionsForUID(cmd.UID) {
-			sess.Close("admin_kick")
-			s.log.Info("管理指令：踢下线", "uid", cmd.UID)
+			sess.disconnect(reason)
+			s.log.Info("管理指令：踢下线", "uid", cmd.UID, "reason", reason)
+		}
+	case "reset_happy_hour":
+		sessions := s.sessionsForUID(cmd.UID)
+		if len(sessions) == 0 {
+			if err := s.DB.ResetHappyHour(ctx, cmd.UID); err != nil {
+				s.log.Warn("管理指令：重置欢乐时光失败", "uid", cmd.UID, "err", err)
+				break
+			}
+		} else {
+			for _, sess := range sessions {
+				sess.resetHappyHour()
+			}
+		}
+		s.log.Info("管理指令：重置欢乐时光", "uid", cmd.UID, "sessions", len(sessions))
+	case "delete_profile":
+		// 必须先关会话：Close 会回写欢乐时光、酒兴、钓鱼游等玩家行，
+		// 反过来做会把刚删掉的数据重新写回来。
+		sessions := s.sessionsForUID(cmd.UID)
+		for _, sess := range sessions {
+			sess.Close("admin_delete_profile")
+		}
+		p, perr := s.DB.GetProfile(ctx, cmd.UID)
+		if perr != nil && !errors.Is(perr, sql.ErrNoRows) {
+			// 读不到名字不能影响删除本身，但审计 detail 不能因此落空。
+			s.log.Warn("管理指令：读取待删档案名失败", "uid", cmd.UID, "err", perr)
+		}
+		n, err := s.DB.DeletePlayerProfile(ctx, cmd.UID)
+		if err != nil && !errors.Is(err, store.ErrPlayerNotFound) {
+			s.log.Warn("管理指令：删除玩家档案失败", "uid", cmd.UID, "sessions", len(sessions), "err", err)
+			// 队列行已出队；失败后重试一次，避免一次瞬时锁冲突让删除彻底丢失。
+			if cmd.Attempt < 1 {
+				retry := *cmd
+				retry.Attempt++
+				if payload, jerr := json.Marshal(retry); jerr == nil {
+					qctx, qcancel := context.WithTimeout(context.Background(), 2*time.Second)
+					if qerr := s.DB.QueuePush(qctx, string(payload)); qerr != nil {
+						s.log.Warn("管理指令：删除失败后重新入队失败", "uid", cmd.UID, "err", qerr)
+					} else {
+						s.log.Info("管理指令：删除失败，已重新入队重试", "uid", cmd.UID, "attempt", retry.Attempt)
+					}
+					qcancel()
+				}
+			}
+			break
+		}
+		// 档案已消失，进程内 per-UID 缓存必须一起清掉：本机固定 UID / IP 映射
+		// 玩家重登会复用 uid，旧钓竿状态与旧地图不能留给新档案。
+		s.clearPlayerRuntimeState(cmd.UID)
+		admin := cmd.Admin
+		if admin == "" {
+			admin = "system"
+		}
+		name := "（档案已删除）"
+		if p != nil && p.Name != "" {
+			name = p.Name
+		}
+		auditCtx, auditCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if aerr := s.DB.WritePlayerDeleteDoneAudit(auditCtx, admin, strconv.FormatInt(cmd.UID, 10), name); aerr != nil {
+			s.log.Warn("管理指令：删除完成审计写入失败", "uid", cmd.UID, "err", aerr)
+		}
+		auditCancel()
+		if err != nil {
+			s.log.Info("管理指令：删除玩家档案（档案已不存在）", "uid", cmd.UID, "sessions", len(sessions))
+		} else {
+			s.log.Info("管理指令：删除玩家档案", "uid", cmd.UID, "sessions", len(sessions), "rows", n)
 		}
 	case "grant_item":
 		rows, err := s.grantItemUnits(ctx, cmd.UID, cmd.ItemID, "backpack", cmd.Qty)
@@ -1052,6 +1130,24 @@ func (s *Server) execAdminCmd(cmd *AdminCommand) {
 		s.fishZoneCache = nil
 		s.fishZoneMu.Unlock()
 		s.log.Info("管理指令：区域鱼种名册已刷新")
+	case "reload_fish_paint":
+		s.invalidateFishPaint()
+		s.invalidateFishActiveZones()
+		s.invalidateFishActiveBoosts()
+		if s.DB != nil && s.tunableF("fish_active_zone_enabled", 0) == 1 {
+			s.RebuildFishActiveZonesForAllLocs(s.dbCtx())
+		}
+		s.log.Info("管理指令：鱼群画笔分布已刷新")
+	case "invalidate_fish_active_zones":
+		// 手动改倍率/移动活跃区：只丢缓存，不重掷、不碰 3 天周期。
+		s.invalidateFishActiveZones()
+		s.invalidateFishActiveBoosts()
+	case "rebuild_fish_active_zones":
+		// 水域标记变更后按新水域落点重掷本图活跃区，epoch/salt 不变。
+		s.invalidateFishPaint()
+		s.invalidateFishActiveBoosts()
+		s.RebuildFishActiveZonesForLoc(s.dbCtx(), cmd.Loc)
+		s.log.Info("管理指令：活跃区已按水域标记重掷", "水域", cmd.Loc)
 	case "fish_tv_test":
 		// 鱼汛通道探测：向指定玩家（0=全部在线会话）推送一条测试消息。
 		var targets []*Session
@@ -1131,6 +1227,57 @@ func (s *Server) execAdminCmd(cmd *AdminCommand) {
 	}
 }
 
+const revokedGatewayTokenTTL = 2 * time.Minute
+
+type revokedGatewayToken struct {
+	expires time.Time
+	reason  string
+}
+
+func (s *Server) rememberRevokedGatewayTokens(hashes []string, reason string) {
+	if len(hashes) == 0 {
+		return
+	}
+	now := time.Now()
+	expires := now.Add(revokedGatewayTokenTTL)
+	s.revokedMu.Lock()
+	defer s.revokedMu.Unlock()
+	if s.revokedTokens == nil {
+		s.revokedTokens = map[string]revokedGatewayToken{}
+	}
+	for token, entry := range s.revokedTokens {
+		if !entry.expires.After(now) {
+			delete(s.revokedTokens, token)
+		}
+	}
+	for _, hash := range hashes {
+		if strings.TrimSpace(hash) != "" {
+			s.revokedTokens[hash] = revokedGatewayToken{expires: expires, reason: reason}
+		}
+	}
+}
+
+func (s *Server) revokedGatewayTokenReason(token string) (string, bool) {
+	if token == "" {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(token))
+	hash := hex.EncodeToString(sum[:])
+	now := time.Now()
+	s.revokedMu.Lock()
+	defer s.revokedMu.Unlock()
+	for revoked, entry := range s.revokedTokens {
+		if !entry.expires.After(now) {
+			delete(s.revokedTokens, revoked)
+			continue
+		}
+		if hash == revoked {
+			return entry.reason, true
+		}
+	}
+	return "", false
+}
+
 func (s *Server) pushItemUpdate(uid int64, row *store.Item) {
 	if row == nil {
 		return
@@ -1157,16 +1304,18 @@ func (s *Server) sessionsForUID(uid int64) []*Session {
 	return out
 }
 
-// CheckBanned 会话开启时校验封禁（踢掉封禁玩家）。
-func (s *Server) CheckBanned(sess *Session) {
+// CheckBanned 会话开启时同步校验封禁；已封禁时立即通知网关强制断开并返回 true。
+func (s *Server) CheckBanned(sess *Session) bool {
 	if s.DB == nil {
-		return
+		return false
 	}
 	banned, err := s.DB.IsBanned(s.dbCtx(), sess.Userid)
 	if err == nil && banned {
 		sess.log.Info("封禁玩家拒绝接入")
-		sess.Close("banned")
+		sess.disconnect("banned")
+		return true
 	}
+	return false
 }
 
 var _ = slog.Default

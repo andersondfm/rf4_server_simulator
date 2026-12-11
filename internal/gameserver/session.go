@@ -24,13 +24,24 @@ type Session struct {
 	// startedAt 本会话登录时刻。客户端世界时钟从登录起按 24 倍速推进，
 	// 船票倒计时的"起始游戏时间"就是按它算的。
 	startedAt time.Time
-	ID        uint64 // 网关分配的会话号
-	Token     string
-	Userid    int64
-	Srv       *Server
+	// playFlushedAt 上次把在线时长落库的时刻；Zero 表示本次会话还没落过。
+	// 由 playMu 保护：保活循环与 Close 可能并发调用 flushPlaytime。
+	playMu        sync.Mutex
+	playFlushedAt time.Time
+	ID            uint64 // 网关分配的会话号
+	Token         string
+	Userid        int64
+	Srv           *Server
 
-	tunnel *tunnel.Conn
-	sendMu sync.Mutex
+	tunnel            *tunnel.Conn
+	sendMu            sync.Mutex
+	locationPushOnce  sync.Once
+	locationPushes    chan locationPush
+	locationRefreshes chan locationPush
+	locationRefreshMu sync.Mutex
+	chatRateMu        sync.Mutex
+	chatRateAt        time.Time
+	chatRateCount     int
 	// call_id 由 Server 按 token 共享分配，见 nextCallID；Session 不单独计数。
 
 	closed       atomic.Bool
@@ -163,7 +174,7 @@ func (s *Session) Push(main, sub uint8, body *proto.Value) uint32 {
 	}
 	callID := uint32(s.Srv.nextCallID(s.Token))
 	env := proto.BuildRequestEnvelope(callID, main, sub, append(bodyBytes, 0x01))
-	if traceCmds {
+	if traceCommand(cmdKey(main, sub)) {
 		s.log.Info("TRACE 推", "cmd", cmdKey(main, sub), "len", len(bodyBytes),
 			"hex", traceHexHead(bodyBytes, traceHexMax))
 	}
@@ -234,6 +245,9 @@ func (s *Server) nextCallID(token string) uint64 {
 // startKeepalive 启动 2/2 世界时钟保活循环，首包在 0.5 秒后发送。
 // 客户端根据 2/2 推算世界日号，长时间无下行会断开连接。
 func (s *Session) startKeepalive() {
+	if s.Closed() {
+		return
+	}
 	s.updateDrinkBonuses(time.Now())
 	s.advanceGroundbaitClock()
 	// 状态条在线钟：登录/重连时冻结离线跨度（饱食度停扣、精力停恢复），
@@ -252,6 +266,12 @@ func (s *Session) startKeepalive() {
 				if s.closed.Load() {
 					return
 				}
+				if s.Srv != nil && s.Srv.DB != nil {
+					if banned, err := s.Srv.DB.IsBanned(s.Srv.dbCtx(), s.Userid); err == nil && banned {
+						s.disconnect("banned")
+						return
+					}
+				}
 				s.updateHappyHour(time.Now(), false)
 				pushKeepalive(s)
 				s.updateDrinkBonuses(time.Now())
@@ -267,6 +287,8 @@ func (s *Session) startKeepalive() {
 				// 注意：只做"到期移除"，不反复重建物品，避免客户端 UI 卡死。
 				s.keepaliveTicks++
 				if s.keepaliveTicks%6 == 0 {
+					// 在线时长每约 30 秒落一次库，崩溃时最多丢半分钟。
+					s.flushPlaytime(time.Now())
 					s.expireRentalTickets()
 					// 酒兴播报刷新：每 6 拍（约 30 秒）推一次逐瓶剩余时间，
 					// 让聊天框里的剩余分秒随时间递减。开关默认关，无酒兴不推。
@@ -283,27 +305,79 @@ func (s *Session) startKeepalive() {
 	}()
 }
 
-// Close 关闭会话（幂等）。
+// flushPlaytime 把「上次落库到现在」的在线秒数累加进 kv 的 play_seconds。
+// 每约 30 秒调一次、会话关闭时再调一次，进程被杀最多丢半分钟。
+//
+// 这个累计值只服务档案侧展示（统计页「游戏中 N 天」与 24/20 排行榜），
+// 不参与任何玩法门槛；离线期间不增长。
+func (s *Session) flushPlaytime(now time.Time) {
+	if s == nil || s.Srv == nil || s.Srv.DB == nil || s.Userid == 0 {
+		return
+	}
+	s.playMu.Lock()
+	defer s.playMu.Unlock()
+	if s.playFlushedAt.IsZero() {
+		s.playFlushedAt = s.startedAt
+		if s.playFlushedAt.IsZero() {
+			s.playFlushedAt = now
+		}
+	}
+	secs := int64(now.Sub(s.playFlushedAt) / time.Second)
+	if secs < 1 {
+		return
+	}
+	next := s.playFlushedAt.Add(time.Duration(secs) * time.Second)
+	if err := s.Srv.DB.AddPlaySecondsKV(s.Srv.dbCtx(), s.Userid, secs); err != nil && s.log != nil {
+		s.log.Warn("在线时长累计失败", "err", err)
+		return
+	}
+	// 写成功后才推进水位。数据库短暂失败时保留这段时长，下一次 flush 会把
+	// 它和后续区间一起补写，不能因为一次写入失败把玩家在线时间永久吞掉。
+	s.playFlushedAt = next
+}
+
+// Close 仅关闭主服侧会话状态（幂等），不主动向网关下发断开指令。
+// 适用于网关已断开（gateway_close）或同 token 会话接管（superseded）等场景。
 //
 // 手工构造的 Session（例如测试里的探针会话）可能没有 Srv / log / stopCh，
 // 这里逐项判空：任何一项缺失都不该让关闭流程 panic。
 func (s *Session) Close(reason string) {
-	if s.closed.CompareAndSwap(false, true) {
-		s.updateHappyHour(time.Now(), true)
-		s.updateDrinkBonuses(time.Now())
-		// 钓鱼游停表：离线暂停计时，把关闭时刻前的在线时长消费完。
-		s.consumeTripTimes(time.Now())
-		if s.Srv != nil {
-			// 下线即离开所有地图：钓鱼游装备包全部回收（重登进图再发放）。
-			s.Srv.recallAllTripEquipment(s.pushCtx(), s.Userid)
-		}
-		if s.log != nil {
-			s.log.Info("会话关闭", "reason", reason)
-		}
-		s.stopOnce.Do(func() { close(s.stopSignal()) })
-		if s.Srv != nil {
-			s.Srv.removeSession(s)
-		}
+	_ = s.closeLocal(reason)
+}
+
+func (s *Session) closeLocal(reason string) bool {
+	if !s.closed.CompareAndSwap(false, true) {
+		return false
+	}
+	// 先把最后的在线时长落库，再走别的收尾（重连接管也走这里）。
+	s.flushPlaytime(time.Now())
+	s.updateHappyHour(time.Now(), true)
+	s.updateDrinkBonuses(time.Now())
+	// 钓鱼游停表：离线暂停计时，把关闭时刻前的在线时长消费完。
+	s.consumeTripTimes(time.Now())
+	if s.Srv != nil {
+		// 下线即离开所有地图：钓鱼游装备包全部回收（重登进图再发放）。
+		s.Srv.recallAllTripEquipment(s.pushCtx(), s.Userid)
+	}
+	if s.log != nil {
+		s.log.Info("会话关闭", "reason", reason)
+	}
+	s.stopOnce.Do(func() { close(s.stopSignal()) })
+	if s.Srv != nil {
+		s.Srv.removeSession(s)
+	}
+	return true
+}
+
+// disconnect 关闭主服会话并通过隧道下发 CLOSE，让网关对客户端执行断开（踢下线/封禁）。
+func (s *Session) disconnect(reason string) {
+	if !s.closeLocal(reason) || s.tunnel == nil {
+		return
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if err := s.tunnel.WriteRecord(tunnel.TypeClose, s.ID, []byte(reason)); err != nil && s.log != nil {
+		s.log.Warn("向网关发送断开指令失败", "reason", reason, "err", err)
 	}
 }
 

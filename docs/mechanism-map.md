@@ -13,7 +13,7 @@
 
 | 机制 | 入口文件 | 唯一入口 / 关键状态 | 测试 |
 |---|---|---|---|
-| 咬钩与鱼口 | `fishing.go`、`fish_hunt.go`、`handlers_game.go` | 状态根 `FishState`；定时链 `scheduleBiteState → onRodBiteTimerTicket → pushPendingBite`；咬口质量 `applyHookBiteQuality`、保持判定 `hookRetentionFails`、嘬饵否决 `finishNibbleHook` | `fish_bite_environment_test.go`、`bite_floor_test.go`、`fish_hunt_test.go` |
+| 咬钩与鱼口 | `fishing.go`、`fish_hunt.go`、`handlers_game.go`、`fishing_watchdog.go` | 状态根 `FishState`；定时链 `scheduleBiteState → onRodBiteTimerTicket → pushPendingBite`；咬口质量 `applyHookBiteQuality`、保持判定 `hookRetentionFails`、嘬饵否决 `finishNibbleHook`；停摆兜底 `biteChainStalledLocked` / `recoverStalledBites`（开关 `bite_watchdog_enabled` 默认 1） | `fish_bite_environment_test.go`、`bite_floor_test.go`、`fish_hunt_test.go`、`fishing_watchdog_test.go` |
 | 咬钩节奏（饵效控速） | `bite_pace.go`、`fishing.go`、`fish_query_rate.go` | 对口分 `baitPaceScore`、档位 `paceTierFor`、延迟 `paceStandardBiteDelay`、打窝压缩 `groundbaitPaceFactor`、惰性补算 `ensurePaceState`（开关 `bite_pace_enabled` 默认关）；路亚族复合档位 `paceLureCombinedScore`、等待窗 `paceLureWindowFor`、改善重排 `paceLureActionRearm`（饵分 × 当前动作，见 `specs/changes/lure-action-pace/spec.md`） | `bite_pace_test.go` |
 | 派鱼与档位 | `fishing.go`、`fish_hunt.go`、`fish_distribution.go`、`fish_roll_context.go` | 总装 `rollFishForRig → rollFishWithRules`；四档 `gradeRatioModel`、`sampleWeightByGradeRatio`、`gradeRatioGradeWeights`；鱼猎阶段 `sampleHuntWeight`；重量上限 `fishWeightCapKg` | `fishing_grade_ratio_test.go`、`fish_distribution_test.go`、`fish_hunt_test.go`、`fishing_weight_cap_test.go` |
 | 饵料与食性 | `fishing_bait_rules.go`、`fishing_bait_override.go`、`hook_profiles.go` | 无单一入口：食性过滤 `filterFishBaitSet`（内嵌 `fishing_bait_rules.txt`）／覆盖与轮换 `RotationState`、`activeBaitGroup`／钩型 `hookBiteProfileFor` | `fishing_bait_rules_test.go`、`fishing_bait_override_test.go`、`hook_profiles_test.go` |
@@ -38,15 +38,21 @@
 | 存储与迁移 | `../store/store.go`、`migrations/*.sql` | `store.Open` / `OpenWithStatic`、`(*DB).Migrate` | `../store/migration_stale_branch_test.go`、`data_integrity_test.go` |
 | 静态库只读 | `../store/staticdb.go` | `OpenWithStatic` + `staticConnector`（每连接 ATTACH + 写保护） | `../store/staticdb_test.go`、`../seed/static_runtime_test.go` |
 | 档案构建 | `profilebuild.go` | `BuildProfile307`、`BuildSkillTree311` | `statsbuild_test.go` |
+| 记录与排行榜 | `social_handlers.go`、`../store/repos_social.go` | `hSocialAbsoluteRecords`（24/21，按鱼种分组、组内取最重 3 尾）、`hSocialMostExp`（24/20，按经验降序）、`LeaderboardCatches` / `TopPlayersByXP` | `records_board_test.go`、`records_board_mostexp_test.go` |
+| 玩家简介（24/18） | `social_handlers.go` | `hSocialUserProfile`：载荷是 bytes 包装的 2003 对象，f1=322 档案时钟、f2=321 鱼统计（渔获页复用）、f4=已解锁成就 id（裸 u32 数组）、f5=奖赏 185、f6=稀有鱼分组 132、f7=资格分支 207（分支号=rule_id/1000）、f8=房屋场景键、f9=卡牌册 364；**任一字段为 null 会让整窗报内部错误** | `profile_stats_2418_test.go` |
+| 在线时长与档案时钟 | `session.go`、`profilebuild.go`、`../store/repos2.go` | `Session.flushPlaytime`（kv `play_seconds:<uid>`）、`profileClockBase`（307.f13.f0 = 在线小时×1440）；篝火/船票/钓鱼游锚点仍走 `worldTotalGameMin` | `playtime_test.go`、`trip_test.go` |
 | 等级与经验 | `progress.go`、`progress_ops.go` | 纯函数 `levelForXp` / `baseXp`；写入 `grantXpMonotonic` | `progress_test.go`、`progress_notifications_test.go` |
 | 状态条（精力/饱食/健康） | `player_condition.go`、`player_condition_energy.go` | 纯函数 `advancePlayerCondition` + `currentPlayerCondition`；持久化 `UpsertPlayerCondition` | `player_condition_energy_test.go`、`player_condition_health_test.go` |
 | 欢乐时光 | `happy_hour.go`、`../store/repos_happy_hour.go` | `AdvanceHappyHour` / `GetHappyHourStatus`（开关走 `tunables.happy_hour_enabled`） | `happy_hour_test.go` |
 | 成就 | `achievements_rules.go`、`achievements.go` | `evaluateAchievements`（规则表 `achievementRule`） | `achievements_rules_test.go`、`achievements_push_test.go` |
 | 商店与定价 | `../store/shop_catalog.go`、`../store/shop_augment.go`、`shop.go` | `ShopItems → effectiveShopShelf`（货架解析链）；协议侧 `hStoreBuy` | `../store/shop_catalog_test.go` |
 | 鱼市与工坊 | `econ_market.go`、`../store/repos_market_offer.go` | `registerEconMarket`（20/x、21/x）+ 纯函数 `marketPriceCents` | `econ_market_test.go`、`../store/repos_market_offer_test.go` |
-| 邮件 / 制作 / 咖啡厅 / 战利品箱 | `mailbox.go`、`craft_ops.go`、`cafe_orders.go`、`loot_box.go` | `registerMailHandlers`、`hCraft`、`hCafeSubmit`、`rollLootBox` | `mailbox_snapshot_test.go`、`craft_limits_test.go`、`cafe_orders_test.go`、`loot_box_test.go` |
-| 管理端 | `../admin/api.go`、`../admin/bait_rules.go`、`../admin/hook_profiles.go` | 路由总装配 `admin.NewServer`；`handleBaitRuleSave`、`handleHookProfileSave`；tunables 读写走 `(*DB).TunableSet` | `../admin/api_test.go`、`../admin/bait_rules_test.go`、`../admin/hook_profiles_test.go` |
+| 邮件 / 制作 / 咖啡厅 / 战利品箱 | `mailbox.go`、`craft_ops.go`、`cafe_orders.go`、`cafe_pricing.go`、`loot_box.go` | `registerMailHandlers`、`hCraft`、`hCafeLots`/`hCafeSubmit`、`CafeDefaultTemplates`、`rollLootBox`；后台覆盖读写 `../store/repos_cafe_bounty.go` | `mailbox_snapshot_test.go`、`craft_limits_test.go`、`cafe_orders_test.go`、`cafe_bounty_override_test.go`、`loot_box_test.go` |
+| 管理端 | `../admin/api.go`、`../admin/bait_rules.go`、`../admin/hook_profiles.go`、`../admin/cafe_bounties.go` | 路由总装配 `admin.NewServer`；`handleBaitRuleSave`、`handleHookProfileSave`、`handleCafeBountySave`；tunables 读写走 `(*DB).TunableSet` | `../admin/api_test.go`、`../admin/bait_rules_test.go`、`../admin/hook_profiles_test.go`、`../admin/cafe_bounties_test.go` |
 | 启动与监管 | `../../cmd/{launcher,gateway,gameserver,seed}/main.go`、`../supervisor/supervisor.go` | 各 `main()` 是唯一装配点；`seed.Ensure` | `../supervisor/supervisor_test.go`、`../seed/seed_test.go` |
+| Shared localization | `../i18n/catalog.go`, `../i18n/entities.go` | `i18n.MessageID`, `Catalog.Lookup` / `Text`, `FishName` / `ItemName` | `../i18n/catalog_test.go`, `../i18n/catalog_resources_test.go`, `../i18n/entities_test.go`, `../i18n/entities_resources_test.go` |
+| Chat localization and gear assistant | `chat_i18n.go`, `chat_ids.go`, `gear_assistant.go`, `locales/chat.*.json` | `(*Server).chatLanguage`, `chatText`, `receiveGearAssistant` | `chat_i18n_test.go`, `gear_assistant_test.go` |
+| 日志与落盘 | `../logging/logging.go`、`../logging/file.go`、`../supervisor/supervisor.go` | 进程日志 `logging.New`（只写 stdout，由父进程收集）；落盘 `logging.OpenFile` + `(*logging.File).WriteLine`（超 8MiB 轮转、留 3 份）；launcher 侧 `(*Supervisor).slogf` / `openLogFile` | `../logging/file_test.go`、`../supervisor/log_persist_test.go` |
 | 游戏内查鱼 | `fish_query.go`、`fish_query_water.go`、`fish_query_regions.go` | `(*Server).QueryFish` | `fish_query_test.go`、`fish_query_water_test.go` |
 | 纸地图标定与贴图名 | `../fishmaps/fishmaps.go` | `fishmaps.Scenes`（gameserver 经 `fishQueryRegionScenes` 别名引用）、`fishmaps.TextureFor` | `../fishmaps/fishmaps_test.go` |
 
@@ -60,7 +66,7 @@
 6. **唯一入站接缝是 `(*Server).dispatchRequest`**：幂等在分发层统一实现，不在各 handler 里。新增机制要假设自己可能被回执短路或重放保护挡住。
 7. **共享状态集中在 `Server` 单结构体**（会话表 + 各类 TTL 缓存 + 多个互斥锁），`NewServer` 是唯一构造点，测试也走它；这是测试最大的隐式耦合面。
 8. **`tunables` 是运维与玩法之间唯一的热更通道**：管理端写、store 存、gameserver 带 TTL 读。要验证热更不要起整套进程，直接打 `(*DB).TunableSet`。
-9. **管理的两条边界**：`admin` 只持 `*store.DB`，与 gameserver 无直接调用（踢人/封禁经 DB 指令队列，gameserver 轮询执行）。
+9. **管理的两条边界**：`admin` 只持 `*store.DB`，与 gameserver 无直接调用（踢人/封禁/删除档案经 DB 指令队列，gameserver 轮询执行）。
 10. **不存在名为"装配指纹"的实现**：一致性靠 f5 投影单向重建（`reconcileRigProjection` / `BackfillRigProjections`）+ `rigCompKey(category, ordinal)` 二维键。搜索 `fingerprint` 找不到东西是正常的。
 
 ## 维护

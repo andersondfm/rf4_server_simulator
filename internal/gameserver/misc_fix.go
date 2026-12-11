@@ -6,7 +6,9 @@ package gameserver
 // 相同命令，因此这里只负责补齐缺失的处理。
 
 import (
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -34,55 +36,223 @@ func init() {
 // 4/9 items/suflag
 // ---------------------------------------------------------------------------
 
-// hItemSetFlag 处理 4/9 items/suflag，对一批物品置位或清位状态标记。
+// hItemSetFlag 处理 4/9 items/suflag，对一批物品置位或清位标记。
 //
-// 请求中的 GUID 和整数都从整棵树收集。至少两个整数时，
-// flag=ints[0]、op=ints[1]；只有一个整数时执行置位。op 非 0 使用 cur|flag，
-// op 为 0 使用 cur&^flag。未知 GUID 或没有状态字段的物品会被跳过。
-// 响应为容器快照 800，与 4/6、4/7 使用相同的 rigSnapshot800 构造。
+// 参数按实机形态 [组号, flag, op] 解析，兼容两参 [flag, op] 与单参置位。
+// flag 只接受 u16 范围内的已知实义位（bit1 收藏、bit16 禁删/售、bit256 钓鱼游），
+// 越界位或未知位的置位请求直接拒绝并记日志。未知 GUID 或没有标记位字段的物品跳过。
+// 响应为容器快照 800（rigSnapshot800）。
+//
+// 标记写 dbgaheblmei（pfapfdlnfbj，位1=收藏 Favorite），不能写 hgaijieklek：
+// 后者是服务端状态位（复古/限量/手工/损坏），客户端的收藏星标读的是前者，
+// 写进状态位就会「点了收藏但星标不亮」（字段语义见 wiregen/tables.go）。
+//
+// 刷新通道：写库后逐件推 4/21（删旧）+ 4/22（新树），这是当前唯一能让客户端
+// 重读该位的通道；4/21 命中当前打开的物品时，客户端会把详情面板当成「物件消失」
+// 收起，这是已知且被接受的取舍（依据分级见 spec Further Notes）。
 func hItemSetFlag(ctx *Ctx) ([]byte, bool) {
 	srv := ctx.Sess.Srv
 	if !srv.requireDB(ctx) {
 		return nil, false
 	}
 	guids := deepGUIDs(ctx.Tree)
-	ints := treeIntsDeep(ctx.Tree)
-	var flag, op uint64
-	switch {
-	case len(ints) >= 2:
-		flag, op = ints[0], ints[1]
-	case len(ints) == 1:
-		flag, op = ints[0], 1
+	rawCount := len(guids)
+	if len(guids) > 1 {
+		// 同一 GUID 重复出现时只处理一次，避免 4/21+4/22 多推一轮。
+		seen := make(map[string]bool, len(guids))
+		uniq := guids[:0]
+		for _, g := range guids {
+			if !seen[g] {
+				seen[g] = true
+				uniq = append(uniq, g)
+			}
+		}
+		guids = uniq
+	}
+	ints := treeIntsTop(ctx.Tree)
+	if len(ints) > 3 {
+		// 当前只观测到一组 [组号, flag, op]；多组形态没有样本，按最后一组处理
+		// 并告警，避免静默把末组参数套用到全部 GUID。
+		ctx.Log.Warn("4/9 参数多于一组，按最后一组处理", "ints", len(ints))
+	}
+	flag, op, hasFlag := itemFlagArgs(ints)
+	if !hasFlag {
+		return srv.rigSnapshot800(ctx), true
+	}
+	if !validItemMarkRequest(flag, op) {
+		// 拒绝时仍回 800 快照（客户端视角成功），只保证不写库并留 Warn。
+		ctx.Log.Warn("4/9 拒绝未知标记位", "flag", fmt.Sprintf("0x%x", flag), "op", op,
+			"guids", len(guids))
+		return srv.rigSnapshot800(ctx), true
 	}
 	cctx := ctx.Sess.pushCtx()
+	changed := 0
+	resync := 0
+	pushGuids := make([]string, 0, len(guids))
 	for _, g := range guids {
 		row, err := srv.DB.GetItemByGUID(cctx, g)
-		if err != nil || row == nil || row.UID != ctx.Sess.Userid {
+		if err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				ctx.Log.Warn("4/9 读取物品失败", "guid", guidShort(g), "cmd", "4/9", "err", err)
+			}
+			continue
+		}
+		if row == nil || row.UID != ctx.Sess.Userid {
 			continue
 		}
 		fields, ferr := FieldsFromJSON(row.FieldsJSON)
 		if ferr != nil {
+			ctx.Log.Warn("4/9 字段解析失败", "guid", guidShort(row.GUID), "err", ferr)
 			continue
 		}
-		idx := fieldIdxByCS(row.WireClass, csStateEnum)
-		if idx < 0 || idx >= len(fields) {
-			continue // 该类没有状态位字段
+		before, after, truncated, ok := setItemMarks(fields, row.WireClass, flag, op)
+		if !ok {
+			if after == itemMarkMask {
+				ctx.Log.Warn("4/9 标记位结果为 u16 null 哨兵，拒绝写回", "guid", guidShort(row.GUID))
+			}
+			continue // 该类没有标记位字段，或结果无法在线协议中表示
 		}
-		cur := u64Of(fields[idx].Num) & 0xFFFFFFFF
-		var nw uint64
-		if op != 0 {
-			nw = cur | flag
-		} else {
-			nw = cur &^ flag
+		// 截断会改变持久化值，即使低 16 位不变也必须走写库，不能只重推。
+		if before == after && !truncated {
+			// 位本来就是这个值：不写库，但仍补发一轮 4/21+4/22。客户端丢帧导致
+			// 界面与库失步时，再点一次即可自愈（4/9 本身幂等）。
+			resync++
+			pushGuids = append(pushGuids, row.GUID)
+			continue
 		}
-		nw &= 0xFFFFFFFF
-		fields[idx].Num = ptrU64(nw)
-		if fj, jerr := FieldsToJSON(fields); jerr == nil {
-			_ = srv.DB.UpdateItemFields(cctx, row.GUID, fj, row.Qty, row.Durability, row.Workmanship, row.RigGUID)
+		fj, jerr := FieldsToJSON(fields)
+		if jerr != nil {
+			ctx.Log.Warn("4/9 标记位序列化失败", "guid", guidShort(row.GUID), "err", jerr)
+			continue
+		}
+		if uerr := srv.DB.UpdateItemFields(cctx, row.GUID, fj, row.Qty, row.Durability, row.Workmanship, row.RigGUID); uerr != nil {
+			ctx.Log.Warn("4/9 标记位落库失败", "guid", guidShort(row.GUID), "err", uerr)
+			continue
+		}
+		if truncated {
+			// 只有写库成功后才记录已截断，避免日志与库状态矛盾。
+			ctx.Log.Warn("4/9 存量标记位超出 u16，已截断写回", "guid", guidShort(row.GUID))
+		}
+		changed++
+		pushGuids = append(pushGuids, row.GUID)
+	}
+	// 写库成功后逐件推「4/21 删旧 + 4/22 推新树」：这是当前唯一能让客户端
+	// 重读该位的通道（依据分级见 spec Further Notes）。代价是 4/21 会让当前
+	// 打开的物品面板被当成「物件消失」收起，属已知且被接受的取舍。
+	pushed := 0
+	for _, g := range pushGuids {
+		row, err := srv.DB.GetItemByGUID(cctx, g)
+		if err != nil {
+			ctx.Log.Warn("4/9 推送重读物品失败", "guid", guidShort(g), "cmd", "4/9", "err", err)
+			continue
+		}
+		if row == nil {
+			ctx.Log.Warn("4/9 推送重读物品不存在", "guid", guidShort(g), "cmd", "4/9")
+			continue
+		}
+		if row.UID != ctx.Sess.Userid {
+			ctx.Log.Warn("4/9 推送重读物品归属不一致", "guid", guidShort(g), "cmd", "4/9",
+				"uid", row.UID, "session_uid", ctx.Sess.Userid)
+			continue
+		}
+		tree, terr := srv.ItemToTree(cctx, row)
+		if terr != nil {
+			ctx.Log.Warn("4/9 构建推送物品树失败", "guid", guidShort(row.GUID), "cmd", "4/22", "err", terr)
+			continue
+		}
+		if tree == nil {
+			ctx.Log.Warn("4/9 构建推送物品树为空", "guid", guidShort(row.GUID), "cmd", "4/22")
+			continue
+		}
+		del := ctx.Sess.Push(4, 21, proto.Args524(proto.GuidArr([]string{row.GUID})))
+		add := ctx.Sess.Push(4, 22, proto.Args(proto.S("61"), tree))
+		if del == 0 {
+			ctx.Log.Warn("4/9 推送 4/21 失败", "guid", guidShort(row.GUID), "cmd", "4/21")
+		}
+		if add == 0 {
+			ctx.Log.Warn("4/9 推送 4/22 失败", "guid", guidShort(row.GUID), "cmd", "4/22")
+		}
+		if del != 0 && add != 0 {
+			pushed++
 		}
 	}
-	ctx.Log.Info("4/9 标记", "count", len(guids), "flag", fmt.Sprintf("0x%x", flag), "op", op)
+	ctx.Log.Info("4/9 标记", "count", rawCount, "unique", len(guids), "changed", changed, "resync", resync,
+		"pushed", pushed, "flag", fmt.Sprintf("0x%x", flag), "op", op)
 	return srv.rigSnapshot800(ctx), true
+}
+
+// 物品标记位（dbgaheblmei / pfapfdlnfbj）是 u16 枚举，已知实义位：
+// bit1 收藏星标、bit16 禁用删除/出售（解锁钥匙）、bit256 钓鱼游临时物品。
+const (
+	itemMarkFavorite = uint64(1)
+	itemMarkNoDelete = uint64(1 << 4)
+	itemMarkTrip     = uint64(1 << 8)
+	itemMarkMask     = uint64(0xFFFF)
+	itemMarkAllowed  = itemMarkFavorite | itemMarkNoDelete | itemMarkTrip
+)
+
+// validItemMarkRequest 校验 4/9 的 flag/op：置位只允许已知实义位；
+// 清位仍须处于 u16 范围，但不受已知位白名单限制（清位不会引入新状态）。
+func validItemMarkRequest(flag, op uint64) bool {
+	if flag&^itemMarkMask != 0 {
+		return false
+	}
+	return op == 0 || flag&^itemMarkAllowed == 0
+}
+
+// itemFlagArgs 从 4/9 顶层整数取 [组号, flag, op]。多组整数按末组处理
+// （调用方已记告警）。只收集顶层整数：物品树里的 obj 字段号不能参与定位。
+func itemFlagArgs(ints []uint64) (flag, op uint64, ok bool) {
+	switch {
+	case len(ints) >= 3:
+		return ints[len(ints)-2], ints[len(ints)-1], true
+	case len(ints) == 2:
+		return ints[0], ints[1], true
+	case len(ints) == 1:
+		return ints[0], 1, true
+	}
+	return 0, 0, false
+}
+
+// treeIntsTop 只收集 args 顶层的整数，不深入 obj / 数组。
+func treeIntsTop(v *proto.Value) []uint64 {
+	if v == nil || (v.Kind != proto.KindArgs && v.Kind != proto.KindValList) {
+		return nil
+	}
+	out := make([]uint64, 0, len(v.Items))
+	for _, it := range v.Items {
+		if it != nil && (it.Kind == proto.KindU32 || it.Kind == proto.KindU64) {
+			out = append(out, it.Num)
+		}
+	}
+	return out
+}
+
+// setItemMarks 在 fields 上按 flag/op 置位或清位物品标记位（dbgaheblmei）。
+// 返回改动前后的位值；该类没有标记位字段、flag 不合法或结果为 0xFFFF
+// null 哨兵时 ok=false，且不修改 fields。
+// 存量值里的越界脏位（≥0x10000）写回时按 u16 截断，truncated 为 true。
+func setItemMarks(fields []proto.Field, class string, flag, op uint64) (before, after uint64, truncated, ok bool) {
+	idx := fieldIdxByCS(class, csItemMarks)
+	if idx < 0 || idx >= len(fields) {
+		return 0, 0, false, false
+	}
+	if !validItemMarkRequest(flag, op) {
+		return 0, 0, false, false
+	}
+	raw := u64Of(fields[idx].Num)
+	before = raw & itemMarkMask
+	truncated = raw&^itemMarkMask != 0
+	if op != 0 {
+		after = (before | flag) & itemMarkMask
+	} else {
+		after = before &^ flag
+	}
+	if after == itemMarkMask {
+		return before, after, truncated, false
+	}
+	fields[idx].Num = ptrU64(after)
+	return before, after, truncated, true
 }
 
 // ---------------------------------------------------------------------------
@@ -263,7 +433,7 @@ func hVerifyEmail(ctx *Ctx) ([]byte, bool) {
 // replyProfile307 构造并返回数据库中的完整档案 307，供 3/20、3/21、3/23 共用。
 func replyProfile307(ctx *Ctx) ([]byte, bool) {
 	tree, err := ctx.Sess.Srv.BuildProfile307W(ctx.Sess.pushCtx(), ctx.Sess.Userid,
-		worldTotalGameMin(time.Now()))
+		ctx.Sess.Srv.profileClockBase(ctx.Sess.pushCtx(), ctx.Sess.Userid))
 	if err != nil {
 		ctx.Log.Warn("307 构造失败", "err", err)
 		return nil, false
@@ -316,7 +486,7 @@ func sessChannel(sess *Session) chatChannel {
 //
 //	args[0] = 401 lfbdbaffeai{f0 消息类型(0=玩家发言 CHAT_KIND_SAY), f1 文本,
 //	          f2 发送者 uid, f3 FILETIME, f4 KV 参数(null)}
-//	args[1] = locationId（频道显示名形态 name[region]，与 402 f0 同源）
+//	args[1] = locationId (empty for compatibility; recipients are scoped server-side)
 //	args[2] = 频道在线人数
 func buildChatEchoPush(loc, msg string, uid uint64, users uint32) *proto.Value {
 	msgObj := wiregen.MustMakeObj("lfbdbaffeai", map[int]*proto.Value{
@@ -430,25 +600,24 @@ func (s *Session) pushChatProbe(channel, kind int, text string, kv *proto.Value)
 	}
 }
 
-// pushLevelUpChat 官方升级播报：k00 模板（"player 达到X级别"），
-// f2 填等级的 f32 位模式（探测验证：等级 34 → "达到34级别"）。
+// pushLevelUpChat announces the final attained level to the player's current zone.
+// A normal chat message uses the actor UID for the client's author prefix.
 func (s *Session) pushLevelUpChat(level int64) {
-	if s == nil || s.closed.Load() {
+	if s == nil || s.Srv == nil || s.closed.Load() || level < 2 {
 		return
 	}
-	msgObj := wiregen.MustMakeObj("lfbdbaffeai", map[int]*proto.Value{
-		0: proto.U32(0),
-		1: proto.StrVal(""),
-		2: proto.U32(proto.F32Bits(float32(level))),
-		3: proto.U64(uint64(proto.WindowsFiletimeNow())),
-		4: proto.Null(),
-	})
-	ch := sessChannel(s)
-	users := ch.Users
-	if users < 1 {
-		users = 1
+	// The native SAY renderer adds the author's name from f2.
+	text := fmt.Sprintf(s.Srv.chatText(msgPlayerLevelUp), level)
+	levelKey := s.Srv.currentLevel(s.Userid)
+	channel := sessChannel(s).Name
+	peers := s.Srv.locationPeers(levelKey, channel)
+	if len(peers) == 0 && !s.Closed() {
+		peers = append(peers, s)
 	}
-	s.Push(24, 27, proto.Args524(msgObj, proto.StrVal(ch.Name), proto.U32(uint32(users))))
+	body := buildChatEchoPush("", text, uint64(s.Userid), locationPlayerCount(peers))
+	for _, peer := range peers {
+		peer.queueLocationPush(levelKey, channel, 27, body)
+	}
 }
 
 // pushChatRaw 绕过推送形状守卫的探测通道：参数可能在外层 args 里
@@ -686,20 +855,13 @@ func fishKVElem(key byte, weight uint32, typed bool) []byte {
 func hSocialCurrent(ctx *Ctx) ([]byte, bool) {
 	ch := sessChannel(ctx.Sess)
 	srv := ctx.Sess.Srv
-	srv.mu.Lock()
-	users := int64(0)
-	for _, sess := range srv.sessions {
-		if sess != nil && !sess.Closed() {
-			users++
-		}
-	}
-	srv.mu.Unlock()
+	users := int64(locationPlayerCount(srv.locationPeers(srv.currentLevel(ctx.Sess.Userid), ch.Name)))
 	if users < 1 {
 		users = 1
 	}
 	obj := wiregen.MustMakeObj("godhiicbgng", map[int]*proto.Value{
 		0: proto.StrVal(ch.Name),
-		1: proto.StrVal("公共频道"),
+		1: proto.StrVal(ch.Name),
 		2: proto.StrVal(ch.Region),
 		3: proto.U32(uint32(users)),
 		4: proto.U32(0), // 0=Public
@@ -717,21 +879,38 @@ func hSocialCurrent(ctx *Ctx) ([]byte, bool) {
 
 // hSocialMove 处理 24/1 social/move：客户端在上船、跨水域时上报目标频道名。
 //
-// 只记录会话频道，响应回 null。回完整频道对象 godhiicbgng 时客户端会认为移动
-// 未生效，以约 16ms 间隔持续重发并最终断开连接；回 null 时只发一次。
+// Return the channel DTO with f1 equal to the requested location. The native
+// callback compares that field before installing the new channel. A generic
+// display name causes retries; null leaves the old channel ID installed.
 func hSocialMove(ctx *Ctx) ([]byte, bool) {
-	name := argFirstStr(ctx.Tree)
-	ch := sessChannel(ctx.Sess)
-	if name == "" {
-		name = ch.Name
+	name := strings.TrimSpace(argFirstStr(ctx.Tree))
+	if name == "" || len(name) > 128 {
+		return hSocialCurrent(ctx)
 	}
+	srv := ctx.Sess.Srv
+	srv.locationMu.Lock()
+	defer srv.locationMu.Unlock()
+	if ctx.Sess.Closed() {
+		return nil, true
+	}
+	known := locationKnown(ctx.Sess)
+	ch := sessChannel(ctx.Sess)
+	level := ctx.Sess.Srv.currentLevel(ctx.Sess.Userid)
+
 	ctx.Sess.SetState("channel", map[string]any{
 		"name":    name,
 		"region":  ch.Region,
 		"users":   ch.Users,
 		"private": false,
 	})
-	return []byte{0x00}, true
+	if !known || ch.Name != name {
+		ctx.Log.Debug("location_chat_move", "level", level, "old_channel", ch.Name, "channel", name)
+		if known {
+			ctx.Sess.Srv.notifyLocationMember(ctx.Sess.Userid, level, ch.Name, false)
+		}
+		ctx.Sess.Srv.joinLocationChannel(ctx.Sess, level, name)
+	}
+	return hSocialCurrent(ctx)
 }
 
 // hSocialPublic 处理 24/10 公聊，命令本身不返回响应。
@@ -740,6 +919,9 @@ func hSocialMove(ctx *Ctx) ([]byte, bool) {
 // 推送由 buildChatEpochPush 构造并经过形状合同校验。空消息不广播；
 // GM 指令不回显原文也不广播。
 func hSocialPublic(ctx *Ctx) ([]byte, bool) {
+	if !ctx.Sess.allowPublicChat(time.Now()) {
+		return nil, true
+	}
 	msg := argFirstStr(ctx.Tree)
 	if msg == "" {
 		return nil, true // 空消息不返回响应也不广播
@@ -748,30 +930,21 @@ func hSocialPublic(ctx *Ctx) ([]byte, bool) {
 		ctx.Log.Info("24/10 GM 指令（Go 未实现，不回显）", "text", msg)
 		return nil, true
 	}
-	ch := sessChannel(ctx.Sess)
-	// 外层 locationId 发空串：客户端 peilhchjenn 对频道名做严格相等校验，
-	// 带 [CN] 或 sessChannel 默认名都不匹配当前标签页而被静默丢弃；空串
-	// 无条件放行（与 pushChatProbe 同一结论，2026-11-04 反编译+对照实证）。
-	loc := ""
-	users := ch.Users
-	if users < 1 {
-		users = 1
-	}
-	// 公聊广播给所有在线会话；只回显发送者会导致多人频道互相看不到。
+	// Keep the wire location empty for client compatibility. Queue metadata
+	// still scopes recipients and rejects stale events before delivery.
 	srv := ctx.Sess.Srv
-	srv.mu.Lock()
-	peers := make([]*Session, 0, len(srv.sessions))
-	for _, sess := range srv.sessions {
-		if sess != nil && !sess.Closed() {
-			peers = append(peers, sess)
-		}
+	srv.locationMu.Lock()
+	if !locationKnown(ctx.Sess) || ctx.Sess.Closed() {
+		srv.locationMu.Unlock()
+		return nil, true
 	}
-	srv.mu.Unlock()
-	if int64(len(peers)) > users {
-		users = int64(len(peers))
-	}
+	level := srv.currentLevel(ctx.Sess.Userid)
+	channel := sessChannel(ctx.Sess).Name
+	peers := srv.locationPeers(level, channel)
+	srv.locationMu.Unlock()
+	users := locationPlayerCount(peers)
 	for _, sess := range peers {
-		sess.Push(24, 27, buildChatEchoPush(loc, msg, uint64(ctx.Sess.Userid), uint32(users)))
+		sess.queueLocationPush(level, channel, 27, buildChatEchoPush("", msg, uint64(ctx.Sess.Userid), uint32(users)))
 	}
 	return nil, true // fire-and-forget，不返回响应
 }

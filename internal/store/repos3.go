@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -158,16 +161,94 @@ func (d *DB) MailDeleteAll(ctx context.Context, uid int64) error {
 	return err
 }
 
-// ---- 封禁 ----
+// ---- 封禁与会话吊销 ----
 
-// SetBanned 设置封禁标记。
-func (d *DB) SetBanned(ctx context.Context, uid int64, banned bool) error {
+// RevokePlayerTokensTx 在事务内吊销目标玩家的网关登录凭据（gw_token）与重连承接状态（gw_handoff）。
+// 踢下线与封禁复用该清理逻辑，避免被踢或被封客户端持旧凭据自动重连。
+func (d *DB) RevokePlayerTokensTx(ctx context.Context, tx *sql.Tx, uid int64) ([]string, error) {
+	tokens := map[string]bool{}
+	issued, err := playerTokens(ctx, tx, uid)
+	if err != nil {
+		return nil, err
+	}
+	for _, token := range issued {
+		tokens[token] = true
+		if len(token) > 64 && token[64] == '|' {
+			tokens[token[:64]] = true
+		}
+	}
+
+	id := strconv.FormatInt(uid, 10)
+	rows, err := tx.QueryContext(ctx, `
+		SELECT token,
+		       CASE WHEN json_valid(state_json)
+		            THEN COALESCE(CAST(json_extract(state_json,'$.userid') AS TEXT),'')
+		            ELSE '' END
+		FROM gw_handoff`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var token, owner string
+		if err = rows.Scan(&token, &owner); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		parts := strings.Split(token, "|")
+		if owner == id || (len(parts) == 4 && parts[2] == id && (parts[0] == "local" || len(parts[0]) == 64)) {
+			tokens[token] = true
+		}
+	}
+	if err = rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	for token := range tokens {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM gw_handoff WHERE token=?`, token); err != nil {
+			return nil, err
+		}
+	}
+	for _, token := range issued {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM gw_token WHERE token=?`, token); err != nil {
+			return nil, err
+		}
+	}
+	revoked := make([]string, 0, len(tokens))
+	for token := range tokens {
+		revoked = append(revoked, token)
+	}
+	sort.Strings(revoked)
+	return revoked, nil
+}
+
+// SetBannedTx 在事务内设置封禁标记；封禁时一并吊销该玩家的全部网关凭据与重连状态。
+func (d *DB) SetBannedTx(ctx context.Context, tx *sql.Tx, uid int64, banned bool) ([]string, error) {
 	v := int64(0)
 	if banned {
 		v = 1
 	}
-	_, err := d.SQL.ExecContext(ctx, `UPDATE profile SET banned=? WHERE uid=?`, v, uid)
-	return err
+	if _, err := tx.ExecContext(ctx, `UPDATE profile SET banned=? WHERE uid=?`, v, uid); err != nil {
+		return nil, err
+	}
+	if banned {
+		return d.RevokePlayerTokensTx(ctx, tx, uid)
+	}
+	return nil, nil
+}
+
+// SetBanned 设置封禁标记；封禁时在同一事务内吊销全部网关凭据与重连状态。
+func (d *DB) SetBanned(ctx context.Context, uid int64, banned bool) error {
+	tx, err := d.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := d.SetBannedTx(ctx, tx, uid, banned); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // IsBanned 查封禁。
@@ -262,6 +343,46 @@ func (d *DB) AuditLogWriteTx(ctx context.Context, tx *sql.Tx, admin, action, tar
 		INSERT INTO audit_log(admin, action, target, detail, ts) VALUES(?,?,?,?,?)`,
 		admin, action, target, detail, float64(time.Now().Unix()))
 	return err
+}
+
+// WritePlayerDeleteDoneAudit 写删除完成审计。
+//
+// 去重维度是「每个受理的删除请求最多一条完成记录」而不是「每个 target 永久一条」：
+// 本机固定 UID / IP 映射玩家删除后重登会复用原 UID，再删时必须能留下第二条完成记录。
+// 完成记录可能由 gameserver（删除成功后）或 admin（确认档案消失后）写，两边共用
+// 这条计数条件，谁先写谁生效，不会重复。
+//
+// 不能用单条 INSERT ... SELECT：它会先读计数再升级写锁，admin 与 gameserver 是
+// 两个进程，另一方在读完计数后提交就会让本语句以 SQLITE_BUSY_SNAPSHOT(517) 失败，
+// 完成审计静默丢失。这里先空更新取写锁，再在同一临界区里读计数并条件插入。
+func (d *DB) WritePlayerDeleteDoneAudit(ctx context.Context, admin, target, detail string) error {
+	tx, err := d.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// 空更新不改变数据，但语句本身会先取得 SQLite 写锁（见 repos_drink_bonus.go）。
+	if _, err := tx.ExecContext(ctx, `UPDATE audit_log SET id=id WHERE 0`); err != nil {
+		return err
+	}
+	var accepted, done int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM audit_log WHERE action='delete_player' AND target=?`, target).Scan(&accepted); err != nil {
+		return err
+	}
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM audit_log WHERE action='delete_player_done' AND target=?`, target).Scan(&done); err != nil {
+		return err
+	}
+	if done >= accepted {
+		return tx.Commit()
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO audit_log(admin, action, target, detail, ts) VALUES(?, 'delete_player_done', ?, ?, ?)`,
+		admin, target, detail, float64(time.Now().Unix())); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // AuditEntry 审计行。
