@@ -111,6 +111,7 @@ func NewServer(cfg config.Admin, db *store.DB, log logger, webFS fs.FS) *Server 
 	mux.HandleFunc("POST /api/players/delete", auth(s.handlePlayerDelete))
 	mux.HandleFunc("GET /api/catalog/items", s.handleCatalogItems)   // 匿名只读：不登录也能看
 	mux.HandleFunc("GET /api/catalog/groups", s.handleCatalogGroups) // 匿名只读：不登录也能看
+	mux.HandleFunc("GET /api/entity-names", s.handleEntityNames)     // 匿名只读：按页面语言返回鱼名与物品名
 	mux.HandleFunc("GET /api/stores", s.handleStores)                // 匿名只读：不登录也能看
 	mux.HandleFunc("GET /api/stores/items", s.handleStoreItems)      // 匿名只读：不登录也能看
 	mux.HandleFunc("POST /api/stores/items/update", auth(s.handleStoreItemUpdate))

@@ -1,4 +1,5 @@
 import { t } from '../i18n.js';
+import { fishLabel } from '../entity_names.js';
 // 鱼群区域编辑器：在纸地图上画出一块区域，规定区内出哪些鱼。
 // 左边地图（矩形 / 自由涂抹 / 圆形 / 移动），右边区域列表与属性。
 // 坐标换算与 docs/fish-query-coordinates.md 同源：
@@ -34,7 +35,7 @@ export function zonesEditor({ area, zones, roster }, scope) {
   const kind = area.map_kind || 'none';
   const cal = area.calibration && area.calibration.paper ? area.calibration : null;
   const canDraw = kind === 'grid' && !!cal && !!area.texture;
-  const fishName = new Map((roster || []).map((f) => [f.fish_key, f.name_zh || f.fish_key]));
+  const fishName = new Map((roster || []).map((f) => [f.fish_key, fishLabel(f.fish_key, f.name_zh)]));
   const S = {
     zones: zones.map((z) => ({ ...z, fish: z.fish || [] })), edit: null, dirty: false, sel: 0, hover: 0,
     tool: 'rect', erase: false, view: { tx: 0, ty: 0, k: 1 }, fitted: false, imgOk: false,
@@ -493,10 +494,10 @@ export function zonesEditor({ area, zones, roster }, scope) {
         if (!q.trim()) { results.replaceChildren(h('div', { class: 'muted small', style: { padding: '6px 0' }, text: t('admin.zones.search') })); return; }
         const list = await apiList('/api/fish/pool?limit=30&q=' + encodeURIComponent(q.trim())).catch(() => []);
         if (my !== seq) return;
-        items = list.map((x) => ({ key: x.fish_key, name: x.name_zh || x.fish_key, w: 1 }));
+        items = list.map((x) => ({ key: x.fish_key, name: fishLabel(x.fish_key, x.name_zh), w: 1 }));
       } else {
         const lq = q.trim().toLowerCase();
-        items = (roster || []).filter((f) => !lq || `${f.fish_key} ${f.name_zh}`.toLowerCase().includes(lq)).map((f) => ({ key: f.fish_key, name: f.name_zh || f.fish_key, w: Number(f.base_weight) || 1 }));
+        items = (roster || []).filter((f) => !lq || `${f.fish_key} ${f.name_zh} ${fishLabel(f.fish_key, f.name_zh)}`.toLowerCase().includes(lq)).map((f) => ({ key: f.fish_key, name: fishLabel(f.fish_key, f.name_zh), w: Number(f.base_weight) || 1 }));
       }
       items = items.filter((x) => !z.fish.some((f) => f.fish_key === x.key));
       results.replaceChildren(...(items.length ? items.slice(0, 40).map((x) => h('div', {

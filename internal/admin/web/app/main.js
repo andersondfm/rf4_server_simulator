@@ -3,6 +3,7 @@
 // body 直接是两列网格（aside.rail + main），页面顶部是照片横幅 hero，下面是 .work 双栏。
 import { h, $, api, post, icon, getToken, setToken, onAuth, route, render, navigate, replaceHash, toast, errText, parseHash, setHeroStats, loginDialog, reloadPage } from './core.js';
 import { t, tr } from './i18n.js';
+import { loadEntityNames } from './entity_names.js';
 
 // 保留各页说明作为链接提示；常驻导航只展示图标与页名。
 const NAV = [
@@ -422,6 +423,7 @@ function loginView() {
 async function boot() {
   const app = $('#app');
   me = null;
+  await loadEntityNames();
   if (getToken()) {
     try { me = await api('/api/me'); }
     catch (e) {

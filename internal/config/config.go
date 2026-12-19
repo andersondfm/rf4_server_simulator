@@ -52,7 +52,8 @@ type Gateway struct {
 	KeyFile               string  `yaml:"key_file"`
 	AdvertiseHost         string  `yaml:"advertise_host"`          // 写入 <logon><host> 的地址
 	AdvertisePort         int     `yaml:"advertise_port"`          // 写入 <logon><port>
-	Region                string  `yaml:"region"`                  // CN → 客户端中文界面
+	Region                string  `yaml:"region"`                  // 客户端区域值，同时作为未设置 language 时的聊天语言依据
+	Language              string  `yaml:"language"`                // 可选：zh/en/ru/pt。空则按 region 推断聊天语言，不改客户端 -region
 	ServerName            string  `yaml:"server_name"`             // 写入 <logon><server>
 	LoginDomain           string  `yaml:"login_domain"`            // api.rf4game.ru（供日志/工具用）
 	MaxConns              int     `yaml:"max_conns"`               // realtime 最大并发连接
@@ -90,6 +91,7 @@ type Gateway struct {
 
 type Game struct {
 	Region        string  `yaml:"-"`      // Derived from Gateway.Region; not a separate configuration option.
+	Language      string  `yaml:"-"`      // Derived from Gateway.Language; empty follows Region.
 	Tunnel        Tunnel  `yaml:"tunnel"` // 与 Gateway.Tunnel 相同配置
 	ObsAddr       string  `yaml:"obs_addr"`
 	DefaultUserid int64   `yaml:"default_userid"` // 单账号模式下使用的固定 userid
@@ -205,6 +207,7 @@ func Load(path string) (*Config, error) {
 	}
 	cfg.applyEnvOverrides()
 	cfg.Game.Region = cfg.Gateway.Region
+	cfg.Game.Language = cfg.Gateway.Language
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -300,6 +303,7 @@ func (c *Config) applyEnvOverrides() {
 	envStr("RF4_GATEWAY_REALTIME_ADDR", &c.Gateway.RealtimeAddr)
 	envStr("RF4_GATEWAY_ADVERTISE_HOST", &c.Gateway.AdvertiseHost)
 	envStr("RF4_GATEWAY_REGION", &c.Gateway.Region)
+	envStr("RF4_GATEWAY_LANGUAGE", &c.Gateway.Language)
 	envStr("RF4_GATEWAY_CERT", &c.Gateway.CertFile)
 	envStr("RF4_GATEWAY_KEY", &c.Gateway.KeyFile)
 	envStr("RF4_GATEWAY_USERID_MAP_FILE", &c.Gateway.UseridMapFile)

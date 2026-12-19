@@ -1,52 +1,43 @@
-# Server chat localization
+# Localização do chat do servidor
 
-Server notifications and the gear assistant support Chinese, Russian, and English.
+Os avisos do servidor e o assistente de equipamento suportam chinês, russo, inglês e português.
 
-## Language settings
+## Configuração de idioma
 
-| Setting | Purpose | Environment override |
+| Configuração | Função | Variável de ambiente |
 | --- | --- | --- |
-| `gateway.region` | Server messages: `CN` = Chinese (default), `RU` = Russian, `EN` / `US` = English; other values use Chinese | `RF4_GATEWAY_REGION` |
-| `launcher.game_region` | Client `-region` and its own localized templates | `RF4_GAME_CLIENT_REGION` |
+| `gateway.region` | Região enviada ao cliente. Sem `language`, também escolhe o chat: `CN` = chinês (padrão), `RU` = russo, `EN` / `US` = inglês, `PT` / `BR` = português; outros valores usam chinês | `RF4_GATEWAY_REGION` |
+| `gateway.language` | Idioma do chat e dos nomes (`zh` / `en` / `ru` / `pt`). Vazio segue `region`. Não altera o `-region` do cliente | `RF4_GATEWAY_LANGUAGE` |
+| `launcher.game_region` | `-region` do cliente e os modelos localizados dele | `RF4_GAME_CLIENT_REGION` |
 
-Use `CN` for both settings for Chinese, `RU` for Russian, or `EN` for English.
-Matching regions avoid mixed languages. Restart the server processes after
-changing their region; when using the launcher, exit it fully and start it again.
-For containers, set `gateway.region` in the YAML read by gateway and gameserver,
-or explicitly pass `RF4_GATEWAY_REGION` to both. The bundled Compose file does
-not forward this variable automatically. An unset variable leaves YAML in effect.
+O idioma da interface do jogo é independente: no cliente 4.0.25034 escolha **Português (Brasil)** nas configurações. Para o chat do servidor em português sem mudar a região `CN`, defina `gateway.language: pt` e reinicie os processos.
 
-## Gear assistant
+Em containers, defina isso no YAML lido pelo gateway e pelo gameserver, ou passe `RF4_GATEWAY_LANGUAGE`. O Compose incluso não encaminha essa variável sozinho.
 
-Open the menu, then select `1` (gear protection), `2` (fish stamina), or
-`3` (alcohol effects). Common command aliases are:
+## Assistente de equipamento
 
-| Command | Chinese | Russian | English |
-| --- | --- | --- | --- |
-| Menu | `帮助`, `菜单` | `помощь`, `меню` | `help`, `menu` |
-| Features 1 / 2 / 3 | `过载` / `耐力` / `酒兴` | `защита` / `выносливость` / `алкоголь` | `overload` / `stamina` / `drink` |
-| Enable / disable | `开` / `关` | `вкл` / `выкл` | `on` / `off` |
-| Status | `状态` | `статус` | `status` |
-| Description | `说明` | `описание` | `info` |
-| Back | `返回` | `назад` | `back` |
+Abra o menu e escolha `1` (proteção do equipamento), `2` (stamina do peixe) ou `3` (efeito do álcool). Apelidos comuns:
 
-Commands are case-insensitive; `y` / `n` / `h` / `b` are action shortcuts.
-For example, `过载 开`, `защита вкл`, and `overload on` enable gear protection.
-Single actions apply to the selected feature; from the main menu they refer to
-gear protection, while `назад` returns to the main menu.
+| Comando | Chinês | Russo | Inglês | Português |
+| --- | --- | --- | --- | --- |
+| Menu | `帮助`, `菜单` | `помощь`, `меню` | `help`, `menu` | `ajuda`, `menu` |
+| Funções 1 / 2 / 3 | `过载` / `耐力` / `酒兴` | `защита` / `выносливость` / `алкоголь` | `overload` / `stamina` / `drink` | `proteção` / `stamina` / `álcool` |
+| Ligar / desligar | `开` / `关` | `вкл` / `выкл` | `on` / `off` | `ligar` / `desligar` |
+| Status | `状态` | `статус` | `status` | `status`, `estado` |
+| Descrição | `说明` | `описание` | `info` | `info` |
+| Voltar | `返回` | `назад` | `back` | `voltar` |
 
-## Coverage and resources
+Os comandos ignoram maiúsculas. `y` / `n` / `h` / `b` continuam como atalhos. Exemplos: `proteção ligar`, `overload on`.
 
-Fish-escape messages include the reason and available fish details.
-`fish_escape_taunt=0` uses the client’s official reason templates. Keepnet-entry chat stays
-disabled. Keepnet/release, gear-break, and card-album errors in these interactions
-are localized; other errors and the fish query assistant may still use Chinese.
+## Cobertura e recursos
 
-Resources are embedded from `internal/gameserver/locales/chat.*.json` (stable IDs
-in `chat_ids.go`) and `internal/i18n/locales/fish.*.json` / `items.*.json`.
-They cover all 252 wiki fish and 231 item IDs, including starter gifts and trophies.
-For loot boxes, 117 of the 8,215 in-stock shop items (1.42%) have translations
-after excluding categories 55 and 73 and before checking wire eligibility.
-Missing translations fall back to Chinese or the source name, then the ID.
-Chinese requests preserve supplied names. Player messages and explicit loot-box
-names stay unchanged; unnamed loot boxes use a localized generic name.
+Os avisos de peixe escapado incluem o motivo e os dados disponíveis.
+`fish_escape_taunt=0` usa os modelos oficiais do cliente. O chat de entrada no viveiro continua desligado.
+Erros de viveiro/soltura, quebra de equipamento e álbum de cartas nessas ações estão localizados. Com `gateway.language: pt`, o assistente de consulta de peixe também responde em português; o nome do mapa pode continuar no texto de origem. Outros erros ainda podem sair em chinês.
+
+Os recursos vêm de `internal/gameserver/locales/chat.*.json` (IDs estáveis em `chat_ids.go`) e de `internal/i18n/locales/fish.*.json` / `items.*.json`.
+Cobrem os 252 peixes da wiki e 231 IDs de item, inclusive presentes iniciais e troféus.
+Nomes de peixe e item em português usam o catálogo oficial do cliente quando o ID existe.
+No painel, `admin_items.pt.json` completa os nomes oficiais da loja e `baits.pt.json` traduz as categorias de isca.
+Tradução ausente volta ao chinês ou ao nome de origem, depois ao ID.
+Pedidos em chinês preservam o nome recebido. Mensagens de jogador e nomes explícitos de caixa não mudam; caixa sem nome usa um nome genérico localizado.

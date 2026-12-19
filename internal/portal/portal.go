@@ -91,7 +91,7 @@ func NewWithOptions(db *store.DB, resolve func(string) int64, opts Options) *Ser
 	s.mux.HandleFunc("POST /portal/api/membership/purchase", s.purchase)
 	s.mux.HandleFunc("POST /api/register", s.HandleRegister)
 	s.mux.HandleFunc("POST /portal/api/register", s.HandleRegister)
-	s.mux.HandleFunc("/portal/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "接口不存在") })
+	s.mux.HandleFunc("/portal/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "Endpoint inexistente") })
 	files, _ := fs.Sub(assets, "web")
 	s.mux.Handle("/portal/", http.StripPrefix("/portal/", http.FileServer(http.FS(files))))
 	return s
@@ -104,7 +104,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if origin := r.Header.Get("Origin"); origin != "" {
 		u, err := url.Parse(origin)
 		if err != nil || u.Host != r.Host || (u.Scheme != "https" && u.Scheme != "http") {
-			fail(w, 403, "请求来源无效")
+			fail(w, 403, "Origem da solicitação inválida")
 			return
 		}
 	}
@@ -126,6 +126,29 @@ func fail(w http.ResponseWriter, code int, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+
+func portalMembershipMessage(err *store.MembershipError) string {
+	switch err.Code {
+	case "user_not_found":
+		return "O personagem local não existe"
+	case "invalid_plan":
+		return "Este plano de premium não existe"
+	case "invalid_request_id":
+		return "O número do pedido de compra é inválido"
+	case "invalid_request":
+		return "Os dados da compra local são inválidos"
+	case "request_conflict":
+		return "O mesmo número de pedido não pode comprar planos diferentes"
+	case "already_permanent":
+		return "Este personagem já tem premium permanente"
+	case "insufficient_gold":
+		return "Ouro local insuficiente"
+	case "invalid_expiry":
+		return "A data de validade do premium está fora do intervalo"
+	default:
+		return "Não foi possível concluir a compra"
+	}
 }
 
 // sha1Hex 是 SHA1(明文密码) 的小写十六进制。
@@ -153,25 +176,25 @@ func (s *Server) loginIdentity(r *http.Request, username, password string) (int6
 	if s.reserved != "" && strings.EqualFold(username, s.reserved) {
 		if s.reservedPassword == "" || subtle.ConstantTimeCompare(
 			[]byte(sha1Hex(password)), []byte(sha1Hex(s.reservedPassword))) != 1 {
-			return 0, errors.New("账号或密码错误")
+			return 0, errors.New("Conta ou senha incorreta")
 		}
 		return s.resolve(r.RemoteAddr), nil
 	}
 	if username == "" || password == "" {
-		return 0, errors.New("账号或密码错误")
+		return 0, errors.New("Conta ou senha incorreta")
 	}
 	account, found, err := s.db.LookupAccountByUsername(r.Context(), username)
 	if err != nil {
 		return 0, err
 	}
 	if !found {
-		return 0, errors.New("账号或密码错误")
+		return 0, errors.New("Conta ou senha incorreta")
 	}
 	if account.Status == store.AccountStatusDisabled {
-		return 0, errors.New("该账号已被停用")
+		return 0, errors.New("Esta conta foi desativada")
 	}
 	if subtle.ConstantTimeCompare([]byte(sha1Hex(password)), []byte(account.PasswordSHA1)) != 1 {
-		return 0, errors.New("账号或密码错误")
+		return 0, errors.New("Conta ou senha incorreta")
 	}
 	return account.Userid, nil
 }
@@ -186,7 +209,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		d.DisallowUnknownFields()
 		if err := d.Decode(&req); err != nil {
-			fail(w, 400, "登录参数无效")
+			fail(w, 400, "Dados de login inválidos")
 			return
 		}
 	}
@@ -196,27 +219,27 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if uid <= 0 {
-		fail(w, 401, "账号或密码错误")
+		fail(w, 401, "Conta ou senha incorreta")
 		return
 	}
 	// 账号身份首次登录时补建档案；若后台刚删过档（带墓碑），引导玩家先进入游戏创建新存档。
 	if strings.TrimSpace(req.Username) != "" {
 		if _, err := s.db.EnsureProfile(r.Context(), uid); err != nil {
 			if errors.Is(err, store.ErrPlayerDeleted) {
-				fail(w, 404, "角色存档已重置，请先进入游戏创建新存档")
+				fail(w, 404, "O save do personagem foi reiniciado. Entre no jogo e crie um save novo")
 				return
 			}
-			fail(w, 500, "角色资料未能创建，请重试")
+			fail(w, 500, "Não foi possível criar os dados do personagem. Tente de novo")
 			return
 		}
 	}
 	if _, err := s.db.GetProfile(r.Context(), uid); err != nil {
-		fail(w, 404, "请先从当前设备进入游戏，创建角色后再打开个人中心")
+		fail(w, 404, "Entre no jogo neste dispositivo, crie o personagem e depois abra a área da conta")
 		return
 	}
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		fail(w, 500, "会话创建失败")
+		fail(w, 500, "Não foi possível criar a sessão")
 		return
 	}
 	token := hex.EncodeToString(b[:])
@@ -228,7 +251,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(s.sessions) >= 1024 {
 		s.mu.Unlock()
-		fail(w, 503, "会话较多，请稍后重试")
+		fail(w, 503, "Há muitas sessões agora. Tente de novo em instantes")
 		return
 	}
 	s.sessions[token] = session{uid: uid, host: remoteHost(r), expires: time.Now().Add(time.Hour)}
@@ -252,11 +275,11 @@ type registerRequest struct {
 func (s *Server) HandleRegister(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		fail(w, 405, "注册接口只接受 POST")
+		fail(w, 405, "O cadastro só aceita POST")
 		return
 	}
 	if !s.opts.AllowPublicRegister {
-		fail(w, 403, "注册接口未开放，请联系管理员创建账号")
+		fail(w, 403, "O cadastro público está fechado. Peça ao administrador para criar a conta")
 		return
 	}
 	// 允许自助注册时的完整实现（保留给需要开放注册的部署）。
@@ -264,20 +287,20 @@ func (s *Server) HandleRegister(w http.ResponseWriter, r *http.Request) {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&req); err != nil {
-		fail(w, 400, "注册参数无效")
+		fail(w, 400, "Dados de cadastro inválidos")
 		return
 	}
 	username := strings.TrimSpace(req.Username)
 	if !usernamePattern.MatchString(username) {
-		fail(w, 400, "用户名需为 3-20 位字母、数字或下划线")
+		fail(w, 400, "O usuário precisa ter 3 a 20 letras, números ou sublinhado")
 		return
 	}
 	if s.reserved != "" && strings.EqualFold(username, s.reserved) {
-		fail(w, 409, "该用户名已被占用，请换一个")
+		fail(w, 409, "Este usuário já está em uso. Escolha outro")
 		return
 	}
 	if len(req.Password) < 6 || len(req.Password) > 64 {
-		fail(w, 400, "密码需为 6-64 个字符")
+		fail(w, 400, "A senha precisa ter de 6 a 64 caracteres")
 		return
 	}
 	account, err := s.db.CreateAccount(r.Context(), store.AccountInput{
@@ -285,14 +308,14 @@ func (s *Server) HandleRegister(w http.ResponseWriter, r *http.Request) {
 	}, s.uidStart)
 	if err != nil {
 		if errors.Is(err, store.ErrAccountExists) {
-			fail(w, 409, "该用户名已被注册")
+			fail(w, 409, "Este usuário já está cadastrado")
 			return
 		}
-		fail(w, 500, "注册未能保存，请重试")
+		fail(w, 500, "Não foi possível salvar o cadastro. Tente de novo")
 		return
 	}
 	if _, err := s.db.EnsureProfile(r.Context(), account.Userid); err != nil {
-		fail(w, 500, "角色资料未能创建，请重试")
+		fail(w, 500, "Não foi possível criar os dados do personagem. Tente de novo")
 		return
 	}
 	write(w, map[string]any{"userid": account.Userid, "username": account.Username})
@@ -308,7 +331,7 @@ func (s *Server) identity(w http.ResponseWriter, r *http.Request) (int64, bool) 
 	}
 	s.mu.Unlock()
 	if !ok || value.host != remoteHost(r) {
-		fail(w, 401, "请重新进入当前设备的个人中心")
+		fail(w, 401, "Entre de novo na área da conta deste dispositivo")
 		return 0, false
 	}
 	return value.uid, true
@@ -331,7 +354,7 @@ func (s *Server) profile(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := s.db.GetProfile(r.Context(), uid)
 	if err != nil {
-		fail(w, 500, "角色资料未能读取，请重试")
+		fail(w, 500, "Não foi possível ler os dados do personagem. Tente de novo")
 		return
 	}
 	m := store.MembershipAt(p.Membership, p.MembershipExp, time.Now().Unix())
@@ -349,7 +372,7 @@ func (s *Server) membership(w http.ResponseWriter, r *http.Request) {
 	}
 	state, err := s.db.GetMembershipStatus(r.Context(), uid, time.Now().Unix())
 	if err != nil {
-		fail(w, 500, "会员状态未能读取，请重试")
+		fail(w, 500, "Não foi possível ler o premium. Tente de novo")
 		return
 	}
 	write(w, state)
@@ -367,22 +390,22 @@ func (s *Server) purchase(w http.ResponseWriter, r *http.Request) {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&req); err != nil {
-		fail(w, 400, "购买参数无效")
+		fail(w, 400, "Dados da compra inválidos")
 		return
 	}
 	purchase, err := s.db.PurchaseMembership(r.Context(), uid, req.PlanID, req.RequestID, time.Now().Unix())
 	if err != nil {
 		var business *store.MembershipError
 		if errors.As(err, &business) {
-			fail(w, 400, business.Message)
+			fail(w, 400, portalMembershipMessage(business))
 		} else {
-			fail(w, 500, "购买未能确认，请重试本次订单")
+			fail(w, 500, "Não foi possível confirmar a compra. Tente de novo este pedido")
 		}
 		return
 	}
 	state, err := s.db.GetMembershipStatus(r.Context(), uid, time.Now().Unix())
 	if err != nil {
-		fail(w, 500, "购买已保存，请重试本次订单查询结果")
+		fail(w, 500, "A compra foi salva. Consulte de novo o resultado deste pedido")
 		return
 	}
 	write(w, map[string]any{"membership": state.Membership, "balance": state.Balance, "plans": state.Plans, "purchase": purchase})

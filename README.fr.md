@@ -1,6 +1,6 @@
 # rf4_server_simulator
 
-[中文](README.md) · [English](README.en.md) · [Русский](README.ru.md) · [日本語](README.ja.md) · [Français](README.fr.md)
+[中文](README.md) · [English](README.en.md) · [Русский](README.ru.md) · [日本語](README.ja.md) · [Português](README.pt.md)
 
 **Un simulateur de serveur local open source pour le jeu de pêche, maintenu par OpenFisherCommunity.**
 
